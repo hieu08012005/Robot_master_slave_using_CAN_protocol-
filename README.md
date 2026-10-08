@@ -22,7 +22,7 @@ Nếu Python 3.10 không được đăng ký trong `py`, thay `py -3.10` bằng 
 
 1. Cài Tailscale trên cả hai laptop và đăng nhập vào cùng tailnet. Xem IPv4 từng máy bằng `tailscale ip -4`.
 2. Trên Master, nhập **IP Tailscale của Slave**. Trên Slave, nhập **IP Tailscale của Master**. Không nhập IP của chính máy đang chạy ứng dụng.
-3. Chọn cùng **Port**, mặc định **5050** trên hai máy. Control dùng UDP **5050**, video dùng UDP **5051** (`Port+1`). Mỗi máy chỉ chạy một instance cho mỗi cặp port.
+3. Chọn cùng **Port**, mặc định **15050** trên hai máy. Control dùng UDP **15050**, video dùng UDP **15051** (`Port+1`). Mỗi máy chỉ chạy một instance cho mỗi cặp port. Bản cũ dùng 5050; cổng đó có thể bị dịch vụ Windows CDPSvc chiếm, nên bản mới chuyển sang 15050.
 4. Cho phép ứng dụng nhận UDP trong Windows Firewall; nếu tailnet có ACL/grants, cho phép đúng hai thiết bị giao tiếp UDP ở hai port này. Không cần mở port trên router ra Internet.
 5. Chọn mode trước khi kết nối. Mode, địa chỉ và giới hạn khớp bị khóa trong lúc UART/mạng đang chạy.
 
@@ -36,7 +36,7 @@ Sau watchdog/E-stop, Slave giữ trạng thái dừng. Khi kết nối đã ph�
 
 ## Test cả hai mode trên một laptop (không cần MCU / Tailscale)
 
-Đóng các bản app cũ đang dùng port 5050/5051. **Bấm đúp `test_local.cmd`** trong thư mục dự án: script mở hai cửa sổ từ `.exe` mới, hoặc từ `.venv` nếu chưa có `.exe`.
+Đóng các bản app cũ. **Bấm đúp `test_local.cmd`** trong thư mục dự án: script kiểm tra cổng trên cả hai IP loopback, chọn chung một cặp cổng còn trống (ưu tiên 15050/15051), rồi mở hai cửa sổ từ `.exe` mới, hoặc từ `.venv` nếu chưa có `.exe`. Nếu cổng ưu tiên bận, script thử 16050, 17050, 18050, 23000 hoặc 30000. Cặp cổng đã chọn hiện trong cả hai GUI.
 
 Hoặc chạy riêng từng cửa sổ từ PowerShell:
 
@@ -57,7 +57,7 @@ Chạy bằng Python, dùng hai terminal nếu muốn:
 |---|---|---|
 | Bind IP | 127.0.0.1 | 127.0.0.2 |
 | Target IP | 127.0.0.2 | 127.0.0.1 |
-| Port control / video | 5050 / 5051 | 5050 / 5051 |
+| Port control / video | 15050 / 15051 mặc định | Cùng cặp port với Master |
 | UART | MCU giả lập phát sáu góc hình sin | MCU giả lập nhận/kiểm tra DAT và EMG |
 | Video | Nhận JPEG qua UDP thật | Phát ảnh test có hình chuyển động |
 
@@ -70,7 +70,11 @@ Không chỉ đổi Target IP thành 127.0.0.1 trên hai bản app thường: ch
 5. Có thể thử nút **DỪNG KHẨN CẤP**. Nếu bấm ở Master, cần Reset E-stop (Master) trước rồi cho phép Slave chạy lại. Nếu bấm ở Slave, chỉ cần cho phép Slave chạy lại sau khi dữ liệu/mạng còn mới.
 6. Để thử webcam laptop: ở Slave bấm Stop Camera, đổi `Ảnh test` thành camera `0`, rồi Start Camera. Chỉ cửa sổ Slave mở webcam; Master xem luồng video nhận qua UDP.
 
-Hai bản test dùng cài đặt và log riêng (`local-master.log`, `local-slave.log`), không ghi đè IP Tailscale của mode thường. Mỗi lần mở test đặt lại IP loopback, port 5050 và nguồn `Ảnh test`. Mode test chỉ cho chọn UART giả lập. Sau khi test, đóng cả hai cửa sổ; mở `.exe` bình thường để điều khiển qua MCU/Tailscale.
+Hai bản test dùng cài đặt và log riêng (`local-master.log`, `local-slave.log`), không ghi đè IP Tailscale của mode thường. Mỗi lần mở test đặt lại IP loopback, port 15050 (hoặc cổng launcher đã chọn qua `--port`) và nguồn `Ảnh test`. Mode test chỉ cho chọn UART giả lập. Sau khi test, đóng cả hai cửa sổ; mở `.exe` bình thường để điều khiển qua MCU/Tailscale.
+
+Nếu mở riêng và muốn chọn port khác, thêm `--port 16050` cho **cả hai** lệnh `--local-test`. Nếu lỗi `[WinError 10013]` hoặc `[WinError 10048]`, xem dòng cảnh báo và log: app chỉ rõ thao tác và IP/port lỗi. Đổi cùng Port trên hai cửa sổ rồi Start Network lại. Trường hợp Master đã nhấn E-stop, cần Reset E-stop (Master) rồi cho phép Slave chạy lại. Với video, chọn `Ảnh test` trước; camera index 8 không phải nguồn ảnh test.
+
+Trên máy đã kiểm tra, UDP `0.0.0.0:5050` thuộc `svchost.exe` / `CDPSvc`. Không cần tắt dịch vụ Windows để dùng ứng dụng. Có thể kiểm tra bằng `Get-NetUDPEndpoint -LocalPort 5050` và `netsh interface ipv4 show excludedportrange protocol=udp`. [Microsoft giải thích WSAEACCES 10013 và socket bị giữ độc quyền](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2).
 
 Test này kiểm tra phần mềm UART/UDP/video/watchdog trên cùng máy. Nó không mô phỏng đầy đủ đường mạng Internet, độ trễ Tailscale, driver COM hoặc phần cứng robot.
 
@@ -177,7 +181,9 @@ Log xoay vòng tại `%LOCALAPPDATA%\Robot6DOF\controller.log` (1 MB × tối đ
 .\.venv\Scripts\python.exe main.py --smoke-test
 ```
 
-Suite kiểm tra UART/checksum/parser, dữ liệu không hữu hạn, control, gói đảo thứ tự/challenge cũ, video reorder/CRC/TTL, giới hạn khớp, manual rearm, hai socket UDP thật qua loopback và UART giả. Một test watchdog chạy SerialThread độc lập với GUI và không nhận EMG qua mạng.
+Suite kiểm tra UART/checksum/parser, dữ liệu không hữu hạn, control, gói đảo thứ tự/challenge cũ, video reorder/CRC/TTL, giới hạn khớp, manual rearm, hai socket UDP thật qua loopback và UART giả. Test hai GUI local dùng cổng mặc định thật để bắt lỗi cổng bị chiếm. Một test cố tình giữ cổng: GUI phải báo lỗi và smoke test phải trả exit code 1. Một test watchdog chạy SerialThread độc lập với GUI và không nhận EMG qua mạng.
+
+`--smoke-test` ở mode thường kiểm tra GUI. Khi kết hợp `--local-test master/slave`, còn kiểm tra UART giả lập, UDP đã bind và worker video/ảnh test hoạt động; lỗi socket không được báo PASS chỉ vì cửa sổ mở được.
 
 Các test chưa thay thế kiểm thử với **hai laptop Tailscale, webcam và hai MCU thật**. Chạy thử với cơ cấu chấp hành được vô hiệu hóa trước, đối chiếu DAT/EMG và giới hạn chuyển động trên firmware.
 

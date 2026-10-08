@@ -19,5 +19,17 @@ foreach ($localMode in @('master', 'slave')) {
     if (-not $localCheck.WaitForExit(30000)) { throw ('Local EXE smoke test timed out: ' + $localMode) }
     if ($localCheck.ExitCode -ne 0) { throw ('Local EXE smoke test failed: ' + $localMode) }
 }
+# Negative check: an occupied UDP port must make the frozen smoke test fail.
+$blocker = [System.Net.Sockets.Socket]::new([System.Net.Sockets.AddressFamily]::InterNetwork,[System.Net.Sockets.SocketType]::Dgram,[System.Net.Sockets.ProtocolType]::Udp)
+try {
+    $blocker.ExclusiveAddressUse = $true
+    $blocker.Bind([System.Net.IPEndPoint]::new([System.Net.IPAddress]::Parse('127.0.0.1'),0))
+    $blockedPort = $blocker.LocalEndPoint.Port
+    $negativeCheck = Start-Process -FilePath $exePath -ArgumentList @('--local-test','master','--port',$blockedPort,'--smoke-test') -WindowStyle Hidden -PassThru
+    if (-not $negativeCheck.WaitForExit(30000)) { throw 'Occupied-port EXE smoke test timed out.' }
+    if ($negativeCheck.ExitCode -ne 1) { throw 'Occupied UDP port was not detected by frozen EXE smoke test.' }
+} finally {
+    $blocker.Dispose()
+}
 Get-Item -LiteralPath $exePath | Select-Object FullName, Length
 Get-FileHash -LiteralPath $exePath -Algorithm SHA256 | Format-List Algorithm,Hash,Path

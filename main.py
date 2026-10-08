@@ -39,6 +39,7 @@ from PyQt5.QtWidgets import (
 )
 
 BAUDRATE = 115200
+DEFAULT_PORT = 15050             # UDP 5050 is commonly used by Windows CDPSvc
 CONTROL_HZ = 50
 WATCHDOG = 0.500
 SERIAL_LIMIT = 256
@@ -296,6 +297,16 @@ def bgr_to_image(frame) -> QImage:
     return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format_RGB888).copy()
 
 
+def network_error_text(channel: str, operation: str, bind_ip: str, port: int, exc) -> str:
+    message = f"Lỗi {channel} ({operation}, {bind_ip}:{port}): {exc}"
+    code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+    if code in {13, 10013, 10048, 98}:
+        message += (f". Cổng có thể đang bị dịch vụ/app khác chiếm hoặc Windows chặn. "
+                    f"Đặt cùng Port khác trên hai máy (ví dụ {DEFAULT_PORT}); "
+                    "video dùng Port+1. Không cần dừng dịch vụ Windows.")
+    return message
+
+
 # ----------------------------- I/O QThreads --------------------------------
 class IoThread(QThread):
     message = pyqtSignal(str)
@@ -453,6 +464,7 @@ class SerialThread(IoThread):
 
 
 class NetworkThread(IoThread):
+    ready = pyqtSignal()
     metrics = pyqtSignal(float, float, int)    # RTT ms (-1 unknown), DAT Hz, drops
 
     def __init__(self, state: SharedState, target: str, port: int, bind_ip="0.0.0.0"):
@@ -527,19 +539,25 @@ class NetworkThread(IoThread):
     def run(self):
         next_send = next_ping = next_metric = next_emg = time.monotonic()
         timer_active = False
+        bound = False
+        operation, failure_reason = "tạo socket", None
         try:
             if sys.platform == "win32":
                 # Avoid the default ~15.6ms sleep granularity at a 20ms cadence.
                 timer_active = ctypes.windll.winmm.timeBeginPeriod(1) == 0
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16_384)
+            operation = "bind UDP"
             self.sock.bind((self.bind_ip, self.port))
+            bound = True
             self.sock.setblocking(False)
             with self.state.lock:
                 self.state.network_running = True
                 self.state.updated = 0.0
                 self.state.peer_seen = 0.0
             self.message.emit(f"UDP control :{self.port} → {self.target}:{self.port} / 50 Hz")
+            self.ready.emit()
+            operation = "nhận/gửi UDP"
             while not self.stop_event.is_set():
                 now = time.monotonic()
                 self.challenges = {n: t for n, t in self.challenges.items() if now - t < WATCHDOG}
@@ -589,10 +607,11 @@ class NetworkThread(IoThread):
                 timeout = max(0.0, min(0.01, next_send - time.monotonic()))
                 select.select([self.sock], [], [], timeout)
         except (OSError, ValueError) as exc:
-            LOG.exception("Network error")
-            self.message.emit(f"Lỗi UDP: {exc}")
+            failure_reason = network_error_text("UDP control", operation, self.bind_ip, self.port, exc)
+            LOG.exception("Network error at %s:%s (%s)", self.bind_ip, self.port, operation)
+            self.message.emit(failure_reason)
         finally:
-            self.state.trip("Mạng đã dừng")
+            self.state.trip(failure_reason or "Mạng đã dừng")
             with self.state.lock:
                 self.state.network_running = False
                 self.state.updated = 0.0
@@ -600,7 +619,7 @@ class NetworkThread(IoThread):
                 self.state.peer_session = None
             if self.sock:
                 try:
-                    if self.state.mode == "Master":
+                    if self.state.mode == "Master" and bound:
                         for _ in range(3):
                             self.send(EMG)
                 except OSError:
@@ -620,12 +639,14 @@ class VideoReceiveThread(IoThread):
     def run(self):
         sock = None
         assembler = VideoAssembler()
+        operation = "bind video UDP"
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512_000)
             sock.bind((self.bind_ip, self.port))
             sock.setblocking(False)
             self.message.emit(f"Video UDP đang nghe :{self.port}")
+            operation = "nhận/giải mã video"
             while not self.stop_event.is_set():
                 if not select.select([sock], [], [], 0.02)[0]:
                     continue
@@ -649,7 +670,7 @@ class VideoReceiveThread(IoThread):
                         self.mailbox.put(bgr_to_image(frame))
         except (OSError, cv2.error, ValueError) as exc:
             LOG.exception("Video receive error")
-            self.message.emit(f"Lỗi nhận video: {exc}")
+            self.message.emit(network_error_text("video", operation, self.bind_ip, self.port, exc))
         finally:
             if sock:
                 sock.close()
@@ -676,6 +697,7 @@ class CameraThread(IoThread):
 
     def run(self):
         cap = sock = None
+        operation = "mở camera"
         try:
             # DirectShow tends to be predictable for Windows USB webcams.
             if self.camera_id != -1:
@@ -688,9 +710,11 @@ class CameraThread(IoThread):
                 cap.set(cv2.CAP_PROP_FPS, self.fps)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            operation = "bind video UDP"
             sock.bind((self.bind_ip, self.port))
             sock.setblocking(False)
             self.message.emit(f"Camera {self.camera_id}: JPEG {self.quality}% / {self.fps} FPS")
+            operation = "capture/gửi video"
             failures = 0
             while not self.stop_event.is_set():
                 started = time.monotonic()
@@ -721,7 +745,7 @@ class CameraThread(IoThread):
                 self.stop_event.wait(max(0, 1 / self.fps - (time.monotonic() - started)))
         except (OSError, RuntimeError, cv2.error, ValueError) as exc:
             LOG.exception("Camera error")
-            self.message.emit(f"Lỗi camera: {exc}")
+            self.message.emit(network_error_text("camera", operation, self.bind_ip, self.port, exc))
         finally:
             if cap:
                 cap.release()
@@ -731,7 +755,7 @@ class CameraThread(IoThread):
 
 # --------------------------------- GUI -------------------------------------
 class MainWindow(QMainWindow):
-    def __init__(self, local_test: str | None = None):
+    def __init__(self, local_test: str | None = None, port: int | None = None):
         super().__init__()
         self.local_test = local_test.title() if local_test else None
         self.bind_ip = {"Master": "127.0.0.1", "Slave": "127.0.0.2"}.get(self.local_test, "0.0.0.0")
@@ -746,6 +770,7 @@ class MainWindow(QMainWindow):
         self.serial_worker = self.network_worker = self.video_worker = self.camera_worker = None
         self.scan_worker = None
         self.closing = False
+        self.exit_code = 0
         self.frame_time = 0.0
         self.last_image = None
         self.frame_count = 0
@@ -755,10 +780,12 @@ class MainWindow(QMainWindow):
         if self.local_test:
             self.mode_combo.setCurrentIndex(1 if self.local_test == "Slave" else 0)
             self.target_edit.setText("127.0.0.2" if self.local_test == "Master" else "127.0.0.1")
-            self.port_spin.setValue(5050)
+            self.port_spin.setValue(DEFAULT_PORT)
             self.camera_combo.setCurrentIndex(self.camera_combo.findData(-1))
             self.set_ports([])
             self.lock_configuration()
+        if port is not None:
+            self.port_spin.setValue(port)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(33)
@@ -823,7 +850,7 @@ class MainWindow(QMainWindow):
         self.target_edit.setPlaceholderText("100.x.y.z")
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1024, 65534)
-        self.port_spin.setValue(5050)
+        self.port_spin.setValue(DEFAULT_PORT)
         self.network_button = QPushButton("Start Network")
         self.network_button.clicked.connect(self.toggle_network)
         for widget in [self.target_edit, QLabel("Port"), self.port_spin, self.network_button]:
@@ -923,7 +950,8 @@ class MainWindow(QMainWindow):
 
     def _load_settings(self):
         self.target_edit.setText(self.settings.value("target", ""))
-        self.port_spin.setValue(int(self.settings.value("port", 5050)))
+        saved_port = int(self.settings.value("port", DEFAULT_PORT))
+        self.port_spin.setValue(DEFAULT_PORT if saved_port == 5050 else saved_port)
         camera_id = int(self.settings.value("camera", -1 if self.local_test else 0))
         self.camera_combo.setCurrentIndex(max(0, self.camera_combo.findData(camera_id)))
         self.quality_spin.setValue(int(self.settings.value("quality", 65)))
@@ -1067,17 +1095,25 @@ class MainWindow(QMainWindow):
         self.clear_video()
         self.network_worker = self.track(NetworkThread(self.state, target, self.port_spin.value(), self.bind_ip))
         self.network_worker.metrics.connect(self.set_metrics)
+        self.network_worker.ready.connect(self.network_ready)
         self.network_worker.finished.connect(self.network_done)
         self.network_button.setText("Stop Network")
         self.lock_configuration()
         self.network_worker.start()
         self.local_pause_button.setEnabled(True)
         self.local_pause_button.setText("Ngắt UDP để test watchdog")
+    def network_ready(self):
+        if (self.closing or not self.network_worker or self.network_worker.stop_event.is_set()
+                or not self.state.snapshot()["network_running"]):
+            return
         if self.state.mode == "Master":
+            target = self.target_edit.text().strip()
             self.video_worker = self.track(VideoReceiveThread(self.state, self.frames, target,
                                                             self.port_spin.value() + 1, self.bind_ip))
             self.video_worker.finished.connect(self.video_done)
             self.video_worker.start()
+        elif self.local_test:
+            self.start_test_video()
 
     def stop_network(self):
         self.state.trip("Người vận hành dừng mạng")
@@ -1153,9 +1189,6 @@ class MainWindow(QMainWindow):
         self.log(f"TEST LOCAL {self.local_test}: UART giả lập, bind {self.bind_ip}, không cần Tailscale")
         self.toggle_serial()
         self.toggle_network()
-        if self.local_test == "Slave":
-            # Only synthetic video starts automatically; a webcam needs Start Camera.
-            QTimer.singleShot(100, self.start_test_video)
 
     def start_test_video(self):
         if (not self.closing and self.network_worker and self.state.snapshot()["network_running"]
@@ -1260,7 +1293,7 @@ class MainWindow(QMainWindow):
             return
         self.shutdown_timer.stop()
         self.timer.stop()
-        QApplication.instance().quit()
+        QApplication.instance().exit(self.exit_code)
 
 
 def configure_logging(local_test: str | None = None) -> Path:
@@ -1279,14 +1312,17 @@ def main() -> int:
     parser.add_argument("--smoke-test", action="store_true", help="Offscreen GUI startup and clean shutdown")
     parser.add_argument("--local-test", type=str.lower, choices=["master", "slave"],
                         help="Run a local-only mode with simulated UART; no MCU or Tailscale needed")
+    parser.add_argument("--port", type=int, help=f"Control UDP port (default {DEFAULT_PORT}); video uses port+1")
     args = parser.parse_args()
+    if args.port is not None and not 1024 <= args.port <= 65534:
+        parser.error("--port must be between 1024 and 65534")
     if args.smoke_test:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
     logfile = configure_logging(args.local_test)
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Robot6DOF")
-    window = MainWindow(args.local_test)
+    window = MainWindow(args.local_test, args.port)
 
     def exception_hook(kind, value, traceback):
         LOG.critical("Unhandled exception", exc_info=(kind, value, traceback))
@@ -1299,7 +1335,21 @@ def main() -> int:
     sys.excepthook = exception_hook
     window.show()
     if args.smoke_test:
-        QTimer.singleShot(600, window.close)
+        def finish_smoke_test():
+            checks = {"GUI": True}
+            if args.local_test:
+                snapshot = window.state.snapshot()
+                checks["UART simulation"] = snapshot["serial_online"]
+                checks["UDP bound"] = snapshot["network_running"]
+                if args.local_test == "master":
+                    checks["video receiver bound"] = bool(window.video_worker and window.video_worker.isRunning())
+                else:
+                    checks["test video generated"] = window.frame_time > 0
+                # Peer connection is deliberately not required for a single-role smoke run.
+            window.exit_code = 0 if all(checks.values()) else 1
+            LOG.info("SMOKE_TEST %s: %s", "PASS" if window.exit_code == 0 else "FAIL", checks)
+            window.close()
+        QTimer.singleShot(600, finish_smoke_test)
     return app.exec_()
 
 

@@ -2,6 +2,8 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import socket
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -25,15 +27,10 @@ class LocalGuiTests(unittest.TestCase):
         return False
 
     def test_two_modes_video_link_loss_manual_rearm_and_camera_restart(self):
-        port = 65535
-        while port == 65535:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                probe.bind(("127.0.0.1", 0))
-                port = probe.getsockname()[1]
         master = robot.MainWindow("master")
         slave = robot.MainWindow("slave")
         for window in [master, slave]:
-            window.port_spin.setValue(port)
+            self.assertEqual(window.port_spin.value(), robot.DEFAULT_PORT)
             window.show()
         with patch.object(robot.serial, "serial_for_url") as hardware_uart:
             try:
@@ -87,6 +84,34 @@ class LocalGuiTests(unittest.TestCase):
                     window.shutdown_timer.stop()
                     window.timer.stop()
                     window.hide()
+
+    def test_udp_bind_failure_is_visible_and_smoke_test_fails(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as blocker:
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            blocker.bind(("127.0.0.1", 0))
+            port = blocker.getsockname()[1]
+            window = robot.MainWindow("master", port=port)
+            window.show()
+            try:
+                self.assertTrue(self.wait_for(lambda: "Lỗi UDP control" in window.state.snapshot()["reason"]))
+                self.assertFalse(window.state.snapshot()["network_running"])
+                self.assertTrue(self.wait_for(lambda: window.network_worker is None))
+                self.assertIsNone(window.video_worker)
+                self.assertTrue(self.wait_for(lambda: str(port) in window.warning.text()))
+                self.assertIn("Port khác", window.warning.text())
+                result = subprocess.run(
+                    [sys.executable, robot.__file__, "--local-test", "master", "--port", str(port), "--smoke-test"],
+                    capture_output=True, timeout=15,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr.decode(errors='replace'))
+            finally:
+                window.close()
+                self.assertTrue(self.wait_for(lambda: all(not w.isRunning() for w in window.workers_to_close), 3))
+                self.app.processEvents()
+                window.shutdown_timer.stop()
+                window.timer.stop()
+                window.hide()
 
 
 if __name__ == "__main__":
