@@ -1,0 +1,18 @@
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $PSScriptRoot
+$pythonExe = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $pythonExe)) {
+    throw 'Create .venv and install requirements.txt first; see README.md.'
+}
+& $pythonExe -m unittest discover -s tests -v
+if ($LASTEXITCODE -ne 0) { throw 'Tests failed; build stopped.' }
+& $pythonExe main.py --smoke-test
+if ($LASTEXITCODE -ne 0) { throw 'GUI smoke test failed; build stopped.' }
+& $pythonExe -m PyInstaller --noconfirm --clean --onefile --noconsole --noupx --name Robot6DOF --collect-all cv2 --hidden-import serial.tools.list_ports_windows main.py
+if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
+$exePath = Join-Path $PSScriptRoot 'dist\Robot6DOF.exe'
+$check = Start-Process -FilePath $exePath -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
+if (-not $check.WaitForExit(30000)) { throw 'EXE smoke test timed out; inspect Robot6DOF logs.' }
+if ($check.ExitCode -ne 0) { throw 'EXE smoke test failed.' }
+Get-Item -LiteralPath $exePath | Select-Object FullName, Length
+Get-FileHash -LiteralPath $exePath -Algorithm SHA256 | Format-List Algorithm,Hash,Path
