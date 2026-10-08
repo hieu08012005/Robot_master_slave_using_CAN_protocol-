@@ -218,6 +218,13 @@ class SharedState:
         self.reason = "Chưa khởi động mạng; robot đang dừng"
         self.limits = [(-180.0, 180.0)] * 6
         self.uart_bad = 0
+        self.video_sequence = 0
+
+    def next_video_frame(self) -> int:
+        # Continue numbering when the camera stops/restarts within one session.
+        with self.lock:
+            self.video_sequence = (self.video_sequence + 1) & 0xFFFFFFFF
+            return self.video_sequence
 
     def snapshot(self):
         with self.lock:
@@ -311,20 +318,77 @@ class PortScanner(IoThread):
             self.message.emit(f"Không quét được COM: {exc}")
 
 
+class SimulatedUart:
+    """Local-test MCU adapter. SerialThread still uses the real UART codec/parser.
+
+    Master generates DAT at 50 Hz; Slave validates/captures written DAT/EMG.
+    No operating-system COM device is ever opened by this adapter.
+    """
+    in_waiting = 0
+
+    def __init__(self, mode: str):
+        self.mode = mode
+        self.started = time.monotonic()
+        self.next_read = self.started
+        self.lock = threading.Lock()
+        self.dat_count = self.emg_count = 0
+        self.received_count = 0
+        self.last_frame = b""
+        self.last_received = b""
+
+    def reset_input_buffer(self):
+        pass
+
+    def read(self, _size: int) -> bytes:
+        now = time.monotonic()
+        if self.mode == "Master" and now >= self.next_read:
+            elapsed = now - self.started
+            angles = [30 * math.sin(elapsed * 0.65 + i * 0.4) for i in range(6)]
+            self.next_read = now + 1 / CONTROL_HZ
+            frame = encode_uart("DAT", angles)
+            with self.lock:
+                self.received_count += 1
+                self.last_received = frame
+            return frame
+        time.sleep(0.005)
+        return b""
+
+    def write(self, frame: bytes) -> int:
+        kind, _angles = decode_uart(frame)
+        with self.lock:
+            self.last_frame = frame
+            self.dat_count += kind == "DAT"
+            self.emg_count += kind == "EMG"
+        return len(frame)
+
+    def snapshot(self):
+        with self.lock:
+            return {"dat_tx": self.dat_count, "emg_tx": self.emg_count, "wire_tx": self.last_frame,
+                    "dat_rx": self.received_count, "wire_rx": self.last_received}
+
+    def close(self):
+        pass
+
+
 class SerialThread(IoThread):
     connection = pyqtSignal(bool)
 
     def __init__(self, port: str, state: SharedState):
         super().__init__()
         self.port, self.state = port, state
+        self.simulator = None
 
     def run(self):
         uart = None
         parser = UartFramer()
         last_revision, next_emg, next_hb, last_bad_log = -1, 0.0, 0.0, 0.0
         try:
-            uart = serial.serial_for_url(self.port, baudrate=BAUDRATE, timeout=0.01,
-                                         write_timeout=0.05)
+            if self.port == "SIMULATED":
+                self.simulator = SimulatedUart(self.state.mode)
+                uart = self.simulator
+            else:
+                uart = serial.serial_for_url(self.port, baudrate=BAUDRATE, timeout=0.01,
+                                             write_timeout=0.05)
             uart.reset_input_buffer()
             with self.state.lock:
                 self.state.serial_online = True
@@ -405,13 +469,19 @@ class NetworkThread(IoThread):
         self.dropped = 0
         self.rate_times = deque()
         self.sock = None
+        self.test_drop_packets = threading.Event()
 
     def send(self, kind, nonce=0, angles=ZERO):
+        if self.test_drop_packets.is_set():
+            return False                # local-test link outage, including EMG/HB/PING
         self.sequence += 1
         self.sock.sendto(encode_control(kind, self.session, self.sequence, nonce, angles),
                          (self.target, self.port))
+        return True
 
     def receive(self, wire: bytes, address, now: float):
+        if self.test_drop_packets.is_set():
+            return
         if address != (self.target, self.port):
             self.dropped += 1
             return
@@ -498,8 +568,8 @@ class NetworkThread(IoThread):
                     fresh = (snap["serial_online"] and now - snap["updated"] < WATCHDOG
                              and not snap["estop"] and now - self.echo_updated < WATCHDOG)
                     if fresh:
-                        self.send(DAT, self.echo_nonce, snap["angles"])
-                        self.rate_times.append(now)
+                        if self.send(DAT, self.echo_nonce, snap["angles"]):
+                            self.rate_times.append(now)
                     else:
                         self.send(HB)
                         if now >= next_emg:
@@ -541,9 +611,11 @@ class NetworkThread(IoThread):
 
 
 class VideoReceiveThread(IoThread):
-    def __init__(self, state: SharedState, mailbox: FrameMailbox, target: str, port: int):
+    def __init__(self, state: SharedState, mailbox: FrameMailbox, target: str, port: int,
+                 bind_ip="0.0.0.0"):
         super().__init__()
         self.state, self.mailbox, self.target, self.port = state, mailbox, target, port
+        self.bind_ip = bind_ip
 
     def run(self):
         sock = None
@@ -551,7 +623,7 @@ class VideoReceiveThread(IoThread):
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512_000)
-            sock.bind(("0.0.0.0", self.port))
+            sock.bind((self.bind_ip, self.port))
             sock.setblocking(False)
             self.message.emit(f"Video UDP đang nghe :{self.port}")
             while not self.stop_event.is_set():
@@ -584,32 +656,45 @@ class VideoReceiveThread(IoThread):
 
 
 class CameraThread(IoThread):
-    def __init__(self, state, mailbox, target, port, session, camera_id, quality, fps, width):
+    def __init__(self, state, mailbox, target, port, session, camera_id, quality, fps, width,
+                 bind_ip="0.0.0.0"):
         super().__init__()
         self.state, self.mailbox, self.target, self.port = state, mailbox, target, port
         self.session, self.camera_id = session, camera_id
         self.quality, self.fps, self.width = quality, fps, width
+        self.bind_ip = bind_ip
+
+    def test_frame(self, now):
+        frame = np.full((self.width * 3 // 4, self.width, 3), (38, 24, 12), dtype=np.uint8)
+        x = int(self.width * (0.5 + 0.35 * math.sin(now)))
+        cv2.circle(frame, (x, frame.shape[0] // 2), max(12, self.width // 12), (220, 200, 30), -1)
+        cv2.putText(frame, "SLAVE - LOCAL TEST", (12, 30), cv2.FONT_HERSHEY_SIMPLEX,
+                    self.width / 800, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(frame, time.strftime("%H:%M:%S"), (12, frame.shape[0] - 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, self.width / 800, (255, 255, 255), 1, cv2.LINE_AA)
+        return frame
 
     def run(self):
         cap = sock = None
         try:
             # DirectShow tends to be predictable for Windows USB webcams.
-            backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
-            cap = cv2.VideoCapture(self.camera_id, backend)
-            if not cap.isOpened():
-                raise RuntimeError(f"Không mở được camera {self.camera_id}")
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.width * 3 // 4)
-            cap.set(cv2.CAP_PROP_FPS, self.fps)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if self.camera_id != -1:
+                backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+                cap = cv2.VideoCapture(self.camera_id, backend)
+                if not cap.isOpened():
+                    raise RuntimeError(f"Không mở được camera {self.camera_id}")
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.width * 3 // 4)
+                cap.set(cv2.CAP_PROP_FPS, self.fps)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.bind(("0.0.0.0", self.port))
+            sock.bind((self.bind_ip, self.port))
             sock.setblocking(False)
             self.message.emit(f"Camera {self.camera_id}: JPEG {self.quality}% / {self.fps} FPS")
-            frame_id, failures = 0, 0
+            failures = 0
             while not self.stop_event.is_set():
                 started = time.monotonic()
-                ok, frame = cap.read()
+                ok, frame = cap.read() if cap is not None else (True, self.test_frame(started))
                 if not ok:
                     failures += 1
                     if failures >= 10:
@@ -625,7 +710,7 @@ class CameraThread(IoThread):
                 if snap["network_running"] and started - snap["peer_seen"] < WATCHDOG:
                     encoded, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
                     if encoded and len(jpeg) <= MAX_JPEG_BYTES:
-                        frame_id = (frame_id + 1) & 0xFFFFFFFF
+                        frame_id = self.state.next_video_frame()
                         for chunk in video_chunks(jpeg.tobytes(), self.session, frame_id):
                             if self.stop_event.is_set():
                                 break
@@ -646,11 +731,16 @@ class CameraThread(IoThread):
 
 # --------------------------------- GUI -------------------------------------
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, local_test: str | None = None):
         super().__init__()
-        self.setWindowTitle("Robot 6-DOF • Master / Slave")
+        self.local_test = local_test.title() if local_test else None
+        self.bind_ip = {"Master": "127.0.0.1", "Slave": "127.0.0.2"}.get(self.local_test, "0.0.0.0")
+        self.setWindowTitle("Robot 6-DOF • " + (f"TEST LOCAL / {self.local_test}" if self.local_test
+                                               else "Master / Slave"))
         self.resize(1140, 850)
         self.settings = QSettings("Robot6DOF", "Controller")
+        if self.local_test:
+            self.settings.beginGroup(f"LocalTest/{self.local_test}")
         self.state = SharedState("Master")
         self.frames = FrameMailbox()
         self.serial_worker = self.network_worker = self.video_worker = self.camera_worker = None
@@ -662,10 +752,17 @@ class MainWindow(QMainWindow):
         self.fps_started = time.monotonic()
         self._build_ui()
         self._load_settings()
+        if self.local_test:
+            self.mode_combo.setCurrentIndex(1 if self.local_test == "Slave" else 0)
+            self.target_edit.setText("127.0.0.2" if self.local_test == "Master" else "127.0.0.1")
+            self.port_spin.setValue(5050)
+            self.camera_combo.setCurrentIndex(self.camera_combo.findData(-1))
+            self.set_ports([])
+            self.lock_configuration()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(33)
-        QTimer.singleShot(0, self.scan_ports)
+        QTimer.singleShot(0, self.start_local_test if self.local_test else self.scan_ports)
 
     def _build_ui(self):
         central = QWidget()
@@ -674,6 +771,23 @@ class MainWindow(QMainWindow):
         title = QLabel("ROBOT 6-DOF   /   MASTER — SLAVE")
         title.setStyleSheet("font-size:24px; font-weight:700; color:#67e8f9; padding:8px")
         root.addWidget(title)
+        self.local_group = QGroupBox("TEST LOCAL • UART giả lập, không kết nối MCU")
+        local_layout = QVBoxLayout(self.local_group)
+        local_top = QHBoxLayout()
+        local_info = QLabel(f"Chỉ trên laptop này • Bind IP {self.bind_ip} • "
+                            "Góc tự thay đổi • Dữ liệu đi qua UDP và UART codec thật")
+        local_info.setWordWrap(True)
+        local_top.addWidget(local_info, 1)
+        self.local_pause_button = QPushButton("Ngắt UDP để test watchdog")
+        self.local_pause_button.clicked.connect(self.toggle_test_link)
+        self.local_pause_button.setVisible(self.local_test == "Master")
+        local_top.addWidget(self.local_pause_button)
+        local_layout.addLayout(local_top)
+        self.sim_uart_label = QLabel("UART giả lập đang khởi động…")
+        self.sim_uart_label.setWordWrap(True)
+        local_layout.addWidget(self.sim_uart_label)
+        self.local_group.setVisible(bool(self.local_test))
+        root.addWidget(self.local_group)
         header = QHBoxLayout()
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["Mode Master", "Mode Slave"])
@@ -755,7 +869,10 @@ class MainWindow(QMainWindow):
         camera_layout = QHBoxLayout(self.camera_box)
         camera_layout.setContentsMargins(0, 0, 0, 0)
         self.camera_combo = QComboBox()
-        self.camera_combo.addItems([str(i) for i in range(10)])
+        if self.local_test:
+            self.camera_combo.addItem("Ảnh test", -1)
+        for i in range(10):
+            self.camera_combo.addItem(str(i), i)
         self.quality_spin = QSpinBox()
         self.quality_spin.setRange(30, 90)
         self.quality_spin.setValue(65)
@@ -807,7 +924,8 @@ class MainWindow(QMainWindow):
     def _load_settings(self):
         self.target_edit.setText(self.settings.value("target", ""))
         self.port_spin.setValue(int(self.settings.value("port", 5050)))
-        self.camera_combo.setCurrentIndex(int(self.settings.value("camera", 0)))
+        camera_id = int(self.settings.value("camera", -1 if self.local_test else 0))
+        self.camera_combo.setCurrentIndex(max(0, self.camera_combo.findData(camera_id)))
         self.quality_spin.setValue(int(self.settings.value("quality", 65)))
         self.fps_spin.setValue(int(self.settings.value("fps", 20)))
         self.width_combo.setCurrentText(str(self.settings.value("width", "640")))
@@ -817,7 +935,7 @@ class MainWindow(QMainWindow):
 
     def save_settings(self):
         for key, value in [("target", self.target_edit.text().strip()), ("port", self.port_spin.value()),
-                           ("camera", self.camera_combo.currentIndex()), ("quality", self.quality_spin.value()),
+                           ("camera", self.camera_combo.currentData()), ("quality", self.quality_spin.value()),
                            ("fps", self.fps_spin.value()), ("width", self.width_combo.currentText())]:
             self.settings.setValue(key, value)
         for i, (lo, hi) in enumerate(self.limit_spins):
@@ -842,10 +960,12 @@ class MainWindow(QMainWindow):
     def lock_configuration(self):
         serial_busy = self.serial_worker is not None
         network_busy = self.network_worker is not None
-        self.mode_combo.setEnabled(not serial_busy and not network_busy)
+        self.mode_combo.setEnabled(not self.local_test and not serial_busy and not network_busy)
         self.com_combo.setEnabled(not serial_busy)
-        self.target_edit.setEnabled(not network_busy)
+        self.target_edit.setEnabled(not self.local_test and not network_busy)
         self.port_spin.setEnabled(not network_busy)
+        self.scan_button.setEnabled(not self.local_test and self.scan_worker is None)
+        self.local_pause_button.setEnabled(network_busy and self.network_worker.isRunning())
         for pair in self.limit_spins:
             for spin in pair:
                 spin.setEnabled(not serial_busy and not network_busy)
@@ -862,6 +982,9 @@ class MainWindow(QMainWindow):
         return worker
 
     def scan_ports(self):
+        if self.local_test:
+            self.set_ports([])
+            return
         if self.scan_worker is not None:
             return
         self.scan_button.setEnabled(False)
@@ -873,6 +996,9 @@ class MainWindow(QMainWindow):
     def set_ports(self, ports):
         selected = self.com_combo.currentData() or self.settings.value("com", "")
         self.com_combo.clear()
+        if self.local_test:
+            self.com_combo.addItem("UART giả lập (không MCU)", "SIMULATED")
+            return
         for device, description in ports:
             self.com_combo.addItem(f"{device} — {description}", device)
         index = self.com_combo.findData(selected)
@@ -939,15 +1065,17 @@ class MainWindow(QMainWindow):
             return
         self.save_settings()
         self.clear_video()
-        self.network_worker = self.track(NetworkThread(self.state, target, self.port_spin.value()))
+        self.network_worker = self.track(NetworkThread(self.state, target, self.port_spin.value(), self.bind_ip))
         self.network_worker.metrics.connect(self.set_metrics)
         self.network_worker.finished.connect(self.network_done)
         self.network_button.setText("Stop Network")
         self.lock_configuration()
         self.network_worker.start()
+        self.local_pause_button.setEnabled(True)
+        self.local_pause_button.setText("Ngắt UDP để test watchdog")
         if self.state.mode == "Master":
             self.video_worker = self.track(VideoReceiveThread(self.state, self.frames, target,
-                                                            self.port_spin.value() + 1))
+                                                            self.port_spin.value() + 1, self.bind_ip))
             self.video_worker.finished.connect(self.video_done)
             self.video_worker.start()
 
@@ -997,8 +1125,8 @@ class MainWindow(QMainWindow):
         self.save_settings()
         self.camera_worker = self.track(CameraThread(
             self.state, self.frames, self.target_edit.text().strip(), self.port_spin.value()+1,
-            self.network_worker.session, self.camera_combo.currentIndex(), self.quality_spin.value(),
-            self.fps_spin.value(), int(self.width_combo.currentText())))
+            self.network_worker.session, self.camera_combo.currentData(), self.quality_spin.value(),
+            self.fps_spin.value(), int(self.width_combo.currentText()), self.bind_ip))
         self.camera_worker.finished.connect(self.camera_done)
         self.camera_button.setText("Stop Camera")
         for widget in [self.camera_combo, self.quality_spin, self.fps_spin, self.width_combo]:
@@ -1020,6 +1148,32 @@ class MainWindow(QMainWindow):
             self.log(reason)
         else:
             QMessageBox.information(self, "Chưa thể cho phép chạy", reason)
+
+    def start_local_test(self):
+        self.log(f"TEST LOCAL {self.local_test}: UART giả lập, bind {self.bind_ip}, không cần Tailscale")
+        self.toggle_serial()
+        self.toggle_network()
+        if self.local_test == "Slave":
+            # Only synthetic video starts automatically; a webcam needs Start Camera.
+            QTimer.singleShot(100, self.start_test_video)
+
+    def start_test_video(self):
+        if (not self.closing and self.network_worker and self.state.snapshot()["network_running"]
+                and self.camera_combo.currentData() == -1 and not self.camera_worker):
+            self.toggle_camera()
+
+    def toggle_test_link(self):
+        if not self.local_test or self.state.mode != "Master" or not self.network_worker:
+            return
+        paused = self.network_worker.test_drop_packets.is_set()
+        if paused:
+            self.network_worker.test_drop_packets.clear()
+            self.local_pause_button.setText("Ngắt UDP để test watchdog")
+            self.log("Đã khôi phục UDP; Slave vẫn dừng đến khi bấm Cho phép chạy lại")
+        else:
+            self.network_worker.test_drop_packets.set()
+            self.local_pause_button.setText("Khôi phục UDP")
+            self.log("Đã ngắt UDP giả lập; Slave sẽ watchdog sau 500 ms không có DAT")
 
     def set_metrics(self, rtt, hz, drops):
         self.rtt, self.control_rate, self.drops = rtt, hz, drops
@@ -1066,6 +1220,20 @@ class MainWindow(QMainWindow):
         rtt_text = f"{self.rtt:.1f} ms" if self.rtt >= 0 else "—"
         self.metrics_label.setText(f"RTT: {rtt_text}  |  DAT: {self.control_rate:.0f} Hz  |  "
                                    f"Video: {self.video_fps:.0f} FPS  |  Bỏ gói: {self.drops}")
+        if self.local_test:
+            simulator = self.serial_worker.simulator if self.serial_worker else None
+            if simulator:
+                simulated = simulator.snapshot()
+                if self.state.mode == "Master":
+                    description = f"MCU giả lập phát DAT: {simulated['dat_rx']}"
+                    frame = simulated["wire_rx"]
+                else:
+                    description = (f"UART giả lập • DAT gửi xuống MCU: {simulated['dat_tx']} • "
+                                   f"EMG gửi xuống MCU: {simulated['emg_tx']}")
+                    frame = simulated["wire_tx"]
+                self.sim_uart_label.setText(f"{description}\nKhung cuối: {frame.decode('ascii').strip()}")
+            else:
+                self.sim_uart_label.setText("UART giả lập chưa kết nối")
 
     def closeEvent(self, event):
         # Never terminate a QThread or destroy it while a driver call is running.
@@ -1095,10 +1263,10 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
 
-def configure_logging() -> Path:
+def configure_logging(local_test: str | None = None) -> Path:
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Robot6DOF"
     base.mkdir(parents=True, exist_ok=True)
-    logfile = base / "controller.log"
+    logfile = base / (f"local-{local_test.lower()}.log" if local_test else "controller.log")
     handler = RotatingFileHandler(logfile, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s"))
     LOG.setLevel(logging.INFO)
@@ -1109,14 +1277,16 @@ def configure_logging() -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke-test", action="store_true", help="Offscreen GUI startup and clean shutdown")
+    parser.add_argument("--local-test", type=str.lower, choices=["master", "slave"],
+                        help="Run a local-only mode with simulated UART; no MCU or Tailscale needed")
     args = parser.parse_args()
     if args.smoke_test:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    logfile = configure_logging()
+    logfile = configure_logging(args.local_test)
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Robot6DOF")
-    window = MainWindow()
+    window = MainWindow(args.local_test)
 
     def exception_hook(kind, value, traceback):
         LOG.critical("Unhandled exception", exc_info=(kind, value, traceback))

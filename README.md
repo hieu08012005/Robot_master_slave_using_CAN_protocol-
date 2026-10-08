@@ -34,6 +34,46 @@ Trước khi cho phép chạy, đặt Min/Max của từng khớp theo robot th�
 
 Sau watchdog/E-stop, Slave giữ trạng thái dừng. Khi kết nối đã phục hồi, **người vận hành bấm Cho phép chạy lại**. Nếu Master bị khóa E-stop, bấm **Reset E-stop (Master)** trước, sau đó cho phép Slave chạy lại. Không tự động khôi phục chuyển động chỉ vì mạng đã nối lại.
 
+## Test cả hai mode trên một laptop (không cần MCU / Tailscale)
+
+Đóng các bản app cũ đang dùng port 5050/5051. **Bấm đúp `test_local.cmd`** trong thư mục dự án: script mở hai cửa sổ từ `.exe` mới, hoặc từ `.venv` nếu chưa có `.exe`.
+
+Hoặc chạy riêng từng cửa sổ từ PowerShell:
+
+```powershell
+cd E:\App_robot_6dof
+Start-Process .\dist\Robot6DOF.exe -ArgumentList '--local-test master'
+Start-Process .\dist\Robot6DOF.exe -ArgumentList '--local-test slave'
+```
+
+Chạy bằng Python, dùng hai terminal nếu muốn:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --local-test master
+.\.venv\Scripts\python.exe main.py --local-test slave
+```
+
+| Cấu hình tự động | Master local | Slave local |
+|---|---|---|
+| Bind IP | 127.0.0.1 | 127.0.0.2 |
+| Target IP | 127.0.0.2 | 127.0.0.1 |
+| Port control / video | 5050 / 5051 | 5050 / 5051 |
+| UART | MCU giả lập phát sáu góc hình sin | MCU giả lập nhận/kiểm tra DAT và EMG |
+| Video | Nhận JPEG qua UDP thật | Phát ảnh test có hình chuyển động |
+
+Không chỉ đổi Target IP thành 127.0.0.1 trên hai bản app thường: chúng vẫn bind `0.0.0.0` và sẽ tranh cổng. Cờ `--local-test` bind riêng hai IP loopback của Windows; không cần tạo adapter mạng hoặc COM ảo.
+
+1. Hai cửa sổ tự khởi động UART giả lập và mạng. Slave tự phát ảnh test. Xem J1–J6 thay đổi trên cả hai cửa sổ, RTT/Hz và hình ảnh về Master.
+2. Trên **Slave**, bấm **Cho phép chạy lại (Slave)**. Đèn chuyển xanh, bộ đếm **DAT gửi xuống MCU** tăng. Khung UART cuối hiển thị checksum đúng. Đây là MCU giả lập, không kết nối robot thật.
+3. Trên **Master**, bấm **Ngắt UDP để test watchdog**. Toàn bộ gói control đi/đến Master bị ngắt, gồm cả EMG; Slave tự phát hiện không còn DAT sau khoảng 500 ms, đèn đỏ và bộ đếm **EMG gửi xuống MCU** tăng. Watchdog không dựa vào việc Master gửi sẵn EMG.
+4. Bấm **Khôi phục UDP**. Góc được nhận lại, nhưng Slave vẫn dừng. Bấm **Cho phép chạy lại (Slave)** để tiếp tục tăng bộ đếm DAT.
+5. Có thể thử nút **DỪNG KHẨN CẤP**. Nếu bấm ở Master, cần Reset E-stop (Master) trước rồi cho phép Slave chạy lại. Nếu bấm ở Slave, chỉ cần cho phép Slave chạy lại sau khi dữ liệu/mạng còn mới.
+6. Để thử webcam laptop: ở Slave bấm Stop Camera, đổi `Ảnh test` thành camera `0`, rồi Start Camera. Chỉ cửa sổ Slave mở webcam; Master xem luồng video nhận qua UDP.
+
+Hai bản test dùng cài đặt và log riêng (`local-master.log`, `local-slave.log`), không ghi đè IP Tailscale của mode thường. Mỗi lần mở test đặt lại IP loopback, port 5050 và nguồn `Ảnh test`. Mode test chỉ cho chọn UART giả lập. Sau khi test, đóng cả hai cửa sổ; mở `.exe` bình thường để điều khiển qua MCU/Tailscale.
+
+Test này kiểm tra phần mềm UART/UDP/video/watchdog trên cùng máy. Nó không mô phỏng đầy đủ đường mạng Internet, độ trễ Tailscale, driver COM hoặc phần cứng robot.
+
 ## 3. UART — hợp đồng bắt buộc với firmware MCU
 
 Khung ASCII, kết thúc bằng LF (`\n`), có thể nhận CRLF:
@@ -119,6 +159,7 @@ Nếu video giật, giảm chiều rộng xuống 320, JPEG xuống 50 và FPS x
 | `video_chunks`, `VideoAssembler` | Phân mảnh, lắp ảnh, TTL, CRC32 |
 | `SharedState`, `FrameMailbox` | Lock và mailbox dữ liệu mới nhất |
 | `PortScanner` | Quét COM trong QThread |
+| `SimulatedUart` | Adapter MCU giả lập cho test local, dùng lại UART codec |
 | `SerialThread` | Chủ sở hữu UART, đọc/ghi, watchdog tại đầu ra |
 | `NetworkThread` | Chủ sở hữu socket control, 50 Hz, challenge, RTT |
 | `CameraThread` | Chủ sở hữu camera và socket phát video |

@@ -14,5 +14,10 @@ $exePath = Join-Path $PSScriptRoot 'dist\Robot6DOF.exe'
 $check = Start-Process -FilePath $exePath -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
 if (-not $check.WaitForExit(30000)) { throw 'EXE smoke test timed out; inspect Robot6DOF logs.' }
 if ($check.ExitCode -ne 0) { throw 'EXE smoke test failed.' }
+foreach ($localMode in @('master', 'slave')) {
+    $localCheck = Start-Process -FilePath $exePath -ArgumentList @('--local-test', $localMode, '--smoke-test') -WindowStyle Hidden -PassThru
+    if (-not $localCheck.WaitForExit(30000)) { throw ('Local EXE smoke test timed out: ' + $localMode) }
+    if ($localCheck.ExitCode -ne 0) { throw ('Local EXE smoke test failed: ' + $localMode) }
+}
 Get-Item -LiteralPath $exePath | Select-Object FullName, Length
 Get-FileHash -LiteralPath $exePath -Algorithm SHA256 | Format-List Algorithm,Hash,Path
