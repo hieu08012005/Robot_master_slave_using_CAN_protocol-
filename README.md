@@ -4,6 +4,8 @@
 
 Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần có trách nhiệm rõ ràng. Thư mục `tests/` chỉ chứa kiểm thử, không cần đưa lên máy chạy `.exe`.
 
+**Tài liệu bàn giao:** xem [HANDOVER.md](HANDOVER.md) để nắm trạng thái dự án, bản đồ mã nguồn, hợp đồng firmware, thao tác test/vận hành, lỗi đã xử lý, bản EXE, kế hoạch nghiệm thu phần cứng và quy trình tiếp tục bảo trì. Kết quả kiểm chứng đã ghi nhận nằm trong [VALIDATION.md](VALIDATION.md).
+
 ## 1. Chạy từ mã nguồn
 
 Đã kiểm tra trên Windows x64, Python 3.10.6. Bộ dependency hiện tại dùng Python **3.10–3.13 x64**; nên dùng **3.10 hoặc 3.12** để build cùng bộ thư viện này. Không dùng Python 32-bit.
