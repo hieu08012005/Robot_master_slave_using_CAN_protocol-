@@ -1,10 +1,69 @@
-# Robot 6-DOF — ứng dụng Desktop Master / Slave
+# Robot 6-DOF — 3D + UART MOVE / Master–Slave
 
 Ứng dụng Windows dùng **PyQt5**, UART **115200 / 8N1**, điều khiển **UDP 50 Hz** và video **JPEG qua UDP**. Cả hai laptop chạy cùng một `Robot6DOF.exe`, chọn chế độ Master hoặc Slave. Kết nối hai máy bằng IPv4 Tailscale; cũng hỗ trợ IPv4 LAN.
 
 Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần có trách nhiệm rõ ràng. Thư mục `tests/` chỉ chứa kiểm thử, không cần đưa lên máy chạy `.exe`.
 
 **Tài liệu bàn giao:** xem [HANDOVER.md](HANDOVER.md) để nắm trạng thái dự án, bản đồ mã nguồn, hợp đồng firmware, thao tác test/vận hành, lỗi đã xử lý, bản EXE, kế hoạch nghiệm thu phần cứng và quy trình tiếp tục bảo trì. Kết quả kiểm chứng đã ghi nhận nằm trong [VALIDATION.md](VALIDATION.md).
+
+## Điều khiển trực tiếp 3D + UART MOVE — bổ sung 27/10/2026
+
+**Bấm đúp [uart_move.cmd](uart_move.cmd)** để mở màn hình điều khiển mới. Cũng có thể mở EXE thường rồi bấm **3D + UART MOVE**, hoặc chạy:
+
+```powershell
+.\.venv\Scripts\python.exe main.py --uart-move
+.\dist\Robot6DOF.exe --uart-move
+```
+
+Launcher ưu tiên EXE trong `dist`; nếu chưa có EXE thì dùng `.venv`. Sau khi sửa source phải build lại để launcher chạy bản mới. Mã của cả hai màn hình vẫn nằm trong một **`main.py`**. Màn hình Master/Slave và test local cũ tiếp tục dùng giao thức NMEA/UDP như các phần bên dưới.
+
+### Mô hình HTML và kẹp J7
+
+Mô hình lấy từ file người dùng cung cấp `E:\3D_robot_6_dof\V4_1\viewer\MASTER_V4_1_XEM_CHUYEN_DONG.html`, nhúng nén cùng Three.js vào `main.py`. Không cần Internet, CDN, thư mục CAD hoặc file HTML bên ngoài khi chạy. File gốc không bị sửa. PyQtWebEngine hiển thị 165 mesh gốc và ba mesh minh họa kẹp J7 gắn tại đầu tay cầm, tổng 168 mesh.
+
+Các góc J1–J6 trên HTML gốc được ánh xạ lần lượt thành **J0, J1/J2, J3, J4, J5, J6** trên app. Thêm **J7** cho kẹp: +87 mở hết, -76 đóng hết. Hình học và khoảng mở kẹp là minh họa, chưa hiệu chuẩn theo cơ khí Slave. Xoay, zoom, dịch mô hình bằng chuột; có nút phối cảnh/nhìn trước/nhìn bên/vừa khung. Mô hình là preview của góc đặt, không phải góc đo thực từ robot. Xem [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) về thư viện nhúng.
+
+### UART MOVE và giới hạn cố định
+
+Quét COM tự động mỗi hai giây khi chưa kết nối; có nút Quét COM để cập nhật ngay. Chọn đúng MCU rồi bấm **Kết nối**. Baudrate cố định **115200 / 8N1**, không flow control. Kết nối hoặc mở lại COM không tự gửi HOME, không phát lệnh đang giữ từ lần trước. Realtime mặc định tắt.
+
+| Điều khiển | Trường UART | Góc min / max | Ban đầu |
+|---|---|---|---|
+| Base | J0 | -80 / +97 | 0 |
+| Shoulder | J1 và J2 cùng giá trị | -30 / +40 | 0 |
+| Elbow | J3 | -43 / +67 | 0 |
+| Wrist 1 | J4 | -73 / +91 | 0 |
+| Wrist 2 | J5 | -77 / +78 | 0 |
+| Rotate | J6 | -74 / +89 | 0 |
+| Gripper | J7 | -76 / +87 | 0 |
+| stepDelay | Tham số cuối, ms | 5 / 40 | 20 |
+
+Góc nguyên theo độ, biểu diễn **robotAngle tương đối**. Không đổi sang microsecond hoặc góc tuyệt đối servo tại laptop; firmware thực hiện quy đổi theo cơ khí. Thanh trượt và ô số đồng bộ hai chiều, J2 không có thanh trượt riêng.
+
+```text
+MOVE <J0> <J1> <J2> <J3> <J4> <J5> <J6> <J7> <stepDelay>\n
+MOVE 10 15 15 -20 5 0 30 87 20\n
+```
+
+Trên dây là ASCII, một dấu cách giữa các trường và **một byte LF** kết thúc; `\n` trong ví dụ diễn tả byte LF. Không thêm `$`, checksum, HB hoặc EMG vào giao thức MOVE. J2 luôn tự sao chép J1 khi encode; kiểm tra lại đủ bảy góc/giới hạn trước khi ghi UART.
+
+1. Kéo slider/nhập số để xem mô phỏng; khi Realtime tắt, bấm **Gửi lệnh** để gửi pose hiện tại.
+2. Bật **Gửi thời gian thực (Realtime)**: gửi pose cuối sau **100 ms không còn thay đổi** góc hoặc stepDelay. Khi kéo liên tục, chờ dừng thay đổi mới gửi; không phát lại từng vị trí trung gian. Chỉ bật checkbox không tự gửi lệnh.
+3. **MIN / HOME (0°) / MAX** cạnh mỗi khớp gửi ngay một pose đầy đủ khi COM online, kể cả Realtime tắt. Hai nút kẹp cũng gửi ngay.
+4. **RESET ALL HOME** đặt mọi góc 0, stepDelay 20, gửi đúng một khung `MOVE 0 0 0 0 0 0 0 0 20\n` khi online. Không gửi các pose trung gian của thao tác reset.
+5. Khi chưa kết nối, các nút preset/reset chỉ đổi mô phỏng và ghi log, không giữ lệnh để gửi sau khi kết nối.
+6. Terminal hiển thị **TX** sau khi ghi đủ khung UART, **RX** là phản hồi MCU; có log xoay vòng `%LOCALAPPDATA%\Robot6DOF\uart-move.log`. TX thành công không phải ACK từ firmware. Phản hồi không có LF vẫn hiển thị theo từng đoạn giới hạn.
+
+**Ngắt/mất COM:** hủy debounce và mailbox chờ, tắt Realtime, đóng cổng trong worker, không tự reconnect/resend. GUI không chờ I/O hoặc thread shutdown. Lệnh đã được MCU nhận có thể vẫn đang thực hiện. **Giao thức MOVE được yêu cầu chưa có STOP/EMG/heartbeat/watchdog**: app không tự chèn lệnh dừng của NMEA vào MOVE. Firmware phải xác định cách dừng motor khi mất UART; watchdog 500 ms ở các phần Master/Slave bên dưới thuộc chế độ cũ. HOME là lệnh chuyển động về 0, không phải E-stop.
+
+### Kiểm chứng màn hình MOVE không cần MCU
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe main.py --uart-move --smoke-test
+```
+
+Smoke MOVE dùng **`loop://` nội bộ** của pyserial, không mở COM vật lý: kiểm tra TX/RX chính xác, khởi tạo WebGL, pose 3D, J2=J1 và kẹp J7. Exit 0 nếu đạt, 1 nếu lỗi; timeout readiness 20 giây. Smoke này cần session Windows có đồ họa; GUI điều khiển bình thường chỉ kết nối COM do người vận hành chọn. Script build chạy cả source và frozen MOVE smoke.
 
 ## 1. Chạy từ mã nguồn
 
@@ -194,7 +253,7 @@ Các test chưa thay thế kiểm thử với **hai laptop Tailscale, webcam và
 Lệnh chính xác, chạy trong `.venv` đã cài `requirements.txt`:
 
 ```powershell
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --noconsole --noupx --name Robot6DOF --collect-all cv2 --hidden-import serial.tools.list_ports_windows main.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --noconsole --noupx --name Robot6DOF --collect-all cv2 --hidden-import serial.tools.list_ports_windows --hidden-import serial.urlhandler.protocol_loop main.py
 ```
 
 Hoặc dùng script có chạy test và kiểm tra `.exe` trước khi trả kết quả:
@@ -205,12 +264,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 Kết quả: **`E:\App_robot_6dof\dist\Robot6DOF.exe`**. Chỉ cần copy file này sang laptop Windows x64 khác; máy đích không cần Python, nhưng vẫn cần Tailscale, driver COM của MCU và driver webcam. Không copy `.venv`, `build/` hoặc file `.spec` để chạy ứng dụng.
 
-PyInstaller có hook sẵn cho PyQt5, numpy và OpenCV. `--collect-all cv2` giúp thu thập các DLL/config phụ của OpenCV; `--hidden-import serial.tools.list_ports_windows` đảm bảo backend quét COM được đưa vào. Không cài thêm Qt binding khác trong môi trường build; dùng môi trường sạch. Không cần custom hook cho phiên bản thư viện đã khóa trong dự án. [Tài liệu PyInstaller về các cờ build và collection](https://pyinstaller.org/en/stable/usage.html).
+PyInstaller có hook cho PyQt5/PyQtWebEngine, numpy và OpenCV; hook WebEngine thu thập QtWebEngineProcess/resources/locales. `--collect-all cv2` thu thập DLL/config phụ của OpenCV; hidden import đưa backend COM Windows và serial loopback smoke vào EXE. Không cài thêm Qt binding khác trong môi trường build; dùng môi trường sạch. Không cần custom hook cho bộ phiên bản hiện tại. EXE mới lớn hơn bản cũ vì có Chromium/WebEngine và mô hình HTML. [Tài liệu PyInstaller về các cờ build và collection](https://pyinstaller.org/en/stable/usage.html).
 
 Nếu cần chẩn đoán bản đóng gói, build tạm bản có console:
 
 ```powershell
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --console --noupx --name Robot6DOF-debug --collect-all cv2 --hidden-import serial.tools.list_ports_windows main.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --console --noupx --name Robot6DOF-debug --collect-all cv2 --hidden-import serial.tools.list_ports_windows --hidden-import serial.urlhandler.protocol_loop main.py
 ```
 
 ## 9. GitHub

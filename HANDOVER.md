@@ -1,5 +1,7 @@
 # BÀN GIAO DỰ ÁN ROBOT 6-DOF — MASTER / SLAVE
 
+**Cập nhật 27/10/2026:** đã bổ sung màn hình **3D + UART MOVE**, dùng HTML V4.1 người dùng cung cấp, thêm kẹp J7, bảy góc điều khiển và lệnh tám servo J0–J7 với J2=J1. Xem **mục 19** để tiếp nhận phần mới; các mốc 08–09/10 bên dưới là lịch sử bàn giao Master/Slave. Kết quả build/kiểm thử mới nhất xem đầu [VALIDATION.md](VALIDATION.md).
+
 - **Ngày lập tài liệu:** 09/10/2026.
 - **Chủ dự án:** `hieu08012005`.
 - **Thư mục làm việc:** `E:\App_robot_6dof`.
@@ -609,3 +611,107 @@ Người tiếp nhận có thể dùng đoạn này làm ngữ cảnh ban đầu
 > Dự án Robot6DOF ở E:\App_robot_6dof, PyQt5, toàn bộ ứng dụng trong main.py. Repo private hieu08012005/robot-6dof-controller, ứng dụng bàn giao tại commit 95288f8. UART 115200/8N1 NMEA-like XOR; DAT mẫu đúng checksum 74, EMG 4F. Control UDP 15050, video 15051; watchdog DAT 500 ms, chốt dừng và manual Slave rearm. Test local mở bằng test_local.cmd, Master 127.0.0.1, Slave 127.0.0.2, UART/ảnh giả nhưng socket/JPEG thật. Đã đạt 13 tests và frozen smoke trên Windows/Python 3.10.6; chưa thử MCU, webcam, robot thật hoặc hai laptop Tailscale. Lỗi 10013 trước đây do CDPSvc giữ UDP5050; đã đổi default, thêm preflight và negative smoke. Giữ tất cả I/O trong QThreads, latest-value mailboxes, không tự resume hoặc bỏ watchdog; mỗi thay đổi hoàn chỉnh phải commit và push origin. Đọc README.md, VALIDATION.md, HANDOVER.md và AGENTS.md trước khi sửa.
 
 Khi người nhận cần xác minh nhanh bản phần mềm hiện tại: kiểm tra Git HEAD → đối chiếu hash EXE → chạy `test_local.cmd` → thử watchdog/rearm → đọc VALIDATION → lập kế hoạch tích hợp hardware. Chỉ đánh dấu nghiệm thu những phần đã có phép đo và kết quả thực tế.
+
+## 19. Bàn giao bổ sung — 3D + UART MOVE, ngày 27/10/2026
+
+### 19.1. Yêu cầu và đường mở ứng dụng
+
+Người dùng yêu cầu chuyển mô phỏng HTML thành app có UART điều khiển trực tiếp, thêm kẹp vì mô hình gốc mới có sáu khớp. Đường nguồn đã được người dùng chỉ định:
+
+```text
+E:\3D_robot_6_dof\V4_1\viewer\MASTER_V4_1_XEM_CHUYEN_DONG.html
+SHA256: d9ca15ad460434f9576b8f29ee8da62b1ae14ea5f5e9ccf27ec9cf2921fc6c93
+```
+
+Mã ứng dụng vẫn trong **một `main.py`**. Mở màn hình mới bằng `uart_move.cmd`, `Robot6DOF.exe --uart-move` hoặc nút **3D + UART MOVE** trên màn hình Master/Slave. Nút này mở tiến trình riêng; không tự dùng COM hoặc trạng thái của cửa sổ Master/Slave. Không được mở hai cửa sổ cùng chiếm một COM. Khởi chạy EXE không tham số và `test_local.cmd` tiếp tục theo luồng cũ.
+
+```powershell
+.\.venv\Scripts\python.exe main.py --uart-move
+.\dist\Robot6DOF.exe --uart-move
+```
+
+`uart_move.cmd` ưu tiên EXE tại `dist`; chưa có thì dùng Python trong `.venv`. Khi source thay đổi, cần build lại để launcher chạy bản EXE mới.
+
+### 19.2. Phần giao diện và mô hình đã triển khai
+
+- Quét cổng tự động mỗi hai giây lúc chưa kết nối; nút Quét COM, combobox, Kết nối/Ngắt kết nối và trạng thái màu.
+- Bảy slider và spinbox đồng bộ: J0 Base, J1 Shoulder, J3 Elbow, J4 Wrist 1, J5 Wrist 2, J6 Rotate, J7 Gripper. Mặc định mọi góc 0; không có điều khiển J2 độc lập.
+- Giới hạn cố định theo yêu cầu: J0 -80…97, J1 -30…40, J3 -43…67, J4 -73…91, J5 -77…78, J6 -74…89, J7 -76…87 độ. Góc nguyên `robotAngle`, không tự chuyển thành góc servo tuyệt đối.
+- stepDelay 5…40 ms, mặc định 20; slider/ô số đồng bộ.
+- Nút MIN/HOME/MAX từng khớp; mở kẹp +87, đóng kẹp -76; RESET ALL HOME; gửi thủ công hoặc Realtime debounce 100 ms.
+- Terminal TX/RX chữ thuần, tối đa 500 block; bộ đếm TX ghi đủ khung; log xoay vòng riêng.
+- Mô hình 3D giữ nguyên 165 mesh HTML nguồn, ánh xạ sáu joint cũ lần lượt sang J0, J1/J2, J3, J4, J5, J6. Thêm ba mesh cho đế kẹp và hai ngón, tổng **168 mesh**.
+- J7 dịch hai ngón theo hướng đối nhau: -76 đóng, +87 mở. Khoảng mở hiển thị 4…64 đơn vị mô hình là minh họa, chưa phải thông số cơ khí đã hiệu chuẩn. Không có CAD kẹp Slave thật trong file nguồn.
+- Giữ thao tác xoay/zoom/pan, góc nhìn front/side/iso, fit và cảnh báo mặt bàn của mô hình gốc. Kẹp tham gia kiểm tra mặt bàn trong preview; đây không phải kiểm tra va chạm hoàn chỉnh hoặc chặn lệnh UART theo va chạm.
+
+### 19.3. Hợp đồng MOVE — khác với NMEA Master/Slave
+
+```text
+MOVE J0 J1 J2 J3 J4 J5 J6 J7 stepDelay\n
+MOVE 10 15 15 -20 5 0 30 87 20\n
+RESET ALL HOME → MOVE 0 0 0 0 0 0 0 0 20\n
+```
+
+Truyền ASCII, dấu cách đơn, LF cuối; không checksum, không `$`, không TYPE DAT/HB/EMG. Baudrate **115200**, bytesize 8, parity N, stopbits 1, không flow control. `encode_move()` nhận bảy góc độc lập, kiểm tra góc nguyên/giới hạn, tạo tám trường servo với **J2 tự sao chép J1**. Giá trị min/max là góc tương đối do người dùng đưa; firmware chịu trách nhiệm offset, chiều dấu, chuyển đổi và điều khiển cơ cấu thực.
+
+Hai giao thức được tách theo màn hình/worker. Không sửa codec, session, watchdog 500 ms hoặc manual rearm của Master/Slave cũ. Không gửi NMEA EMG/HB vào MCU đang dùng firmware MOVE. Yêu cầu MOVE mới chưa định nghĩa STOP, E-stop, heartbeat, ACK hoặc watchdog; **ngắt COM chỉ hủy lệnh chờ và dừng gửi**, không bảo đảm motor dừng lệnh đã nhận. HOME là chuyển động, không phải dừng khẩn cấp. Đây là điểm phải thống nhất với firmware trước tích hợp robot thật.
+
+### 19.4. Hành vi thao tác chính xác
+
+| Thao tác | Hành vi |
+|---|---|
+| Mở app/Connect/Reconnect | Không gửi HOME hay pose tự động; phải thao tác gửi sau khi kết nối |
+| Slider/spin khi Realtime tắt | Đổi preview và lệnh dự kiến, không gửi UART |
+| Bật checkbox Realtime | Không gửi ngay; chỉ các thay đổi tiếp theo tạo yêu cầu |
+| Realtime đang bật, thay góc hoặc delay | Gửi pose cuối sau 100 ms không thay đổi; kéo liên tục thì chờ dừng kéo |
+| Bấm Gửi lệnh | Hủy timer debounce, đặt pose hiện tại vào mailbox cho worker |
+| MIN/HOME/MAX/kẹp | Đặt giá trị rồi gửi một pose đầy đủ ngay nếu online; độc lập checkbox |
+| RESET ALL HOME | Cập nhật bảy góc/delay bằng cách chặn signal trung gian, rồi gửi đúng một khung HOME với delay 20 |
+| Preset/Reset khi offline | Chỉ đổi preview và log, không lưu lệnh để tự gửi khi kết nối |
+| Mất/rút COM hoặc bấm Ngắt | Tắt Realtime, hủy debounce, xóa mailbox, đóng cổng trong worker; không tự reconnect/resend |
+| TX trên terminal | Chỉ ghi sau khi `uart.write()` trả đủ byte; không phải MCU ACK hay xác nhận motor |
+| RX không có LF | Hiện theo đoạn có giới hạn; không để bộ đệm tăng vô hạn |
+
+Worker giữ tối đa một lệnh pending, thay bằng pose mới nhất khi có yêu cầu mới; không phát lại chuỗi pose cũ. Serial read timeout 20 ms, write timeout 200 ms. Ghi thiếu khung phát lỗi và đóng cổng; không tự nối lại phần còn thiếu hoặc báo TX thành công. Một lệnh đã bắt đầu ghi/đã tới MCU không thể bị thu hồi bằng việc xóa mailbox.
+
+### 19.5. Bản đồ mã nguồn bổ sung
+
+| Thành phần | Vai trò |
+|---|---|
+| `MOVE_JOINTS`, `MOVE_HOME`, `MOVE_DEBOUNCE_MS` | Mapping, giới hạn, default và debounce |
+| `encode_move` | Encode/validate thuần, J2=J1 bất biến |
+| `MoveMailbox` | Một khung pending; offline xóa pending, không replay |
+| `MoveSerialThread` | QThread duy nhất sở hữu COM MOVE, read/write/close, RX có giới hạn |
+| `MOVE_VIEWER_EXTENSION` | JavaScript dễ đọc thêm kẹp, mapping nhãn, API preview/getState |
+| `build_move_viewer_html` | Giải nén HTML nguyên bản và áp CSS/JS/giới hạn preview |
+| `ViewerAssetThread` | Giải nén/chuẩn bị HTML trong QThread |
+| `MoveViewerHandler` | Cấp HTML từ QBuffer theo scheme nội bộ `robotview://viewer/index.html` |
+| `MoveViewerPage` | Trang WebEngine, giới hạn navigation và log JS |
+| `MoveWindow` | Widget, COM discovery timer, debounce, vòng đời worker và đồng bộ preview |
+| `_VIEWER_GZIP_B85`, `VIEWER_SOURCE_SHA256` | Dữ liệu HTML gốc nén nằm cuối `main.py` cùng hash nguồn |
+| `THREE_LICENSE`, `THIRD_PARTY_NOTICES.md` | Giấy phép Three.js nhúng/tài liệu nguồn |
+| `tests/test_move_controller.py` | 11 test mới cho protocol/mailbox/UART/GUI |
+
+PyQtWebEngine **5.15.7**, QtWebEngine-Qt5 **5.15.2** được bổ sung vào môi trường; requirement trực tiếp khóa PyQtWebEngine 5.15.7. Cần cài lại requirements khi lấy source mới. Qt share GL context và custom URL scheme phải đăng ký trước QApplication.
+
+HTML gốc khoảng 6,27 MB, chứa toàn bộ Three.js/data mesh; được gzip + Base85 để cùng một file Python vẫn chạy offline. Vì `setHtml()` giới hạn kích thước URL khoảng 2 MB, app dùng scheme handler cấp HTML qua QBuffer. Không tạo HTTP server, không tải CDN, không đọc mô hình ở đường dẫn nguồn khi chạy. Giải nén ở worker, GUI chỉ nhận asset đã chuẩn bị. Có metadata nhị phân nhúng dài ở cuối file: không chỉnh tay nội dung Base85.
+
+Native controls là nguồn pose điều khiển duy nhất. Python gửi JSON pose qua `runJavaScript()` vào `window.moveViewer.setPose`; HTML không có bridge cho phép gọi UART. Preview được cập nhật tối đa theo timer khoảng 33 ms với một yêu cầu đang thực hiện; không xếp hàng JS cho từng sự kiện kéo. Lỗi WebGL và trạng thái COM được hiển thị riêng.
+
+Nếu thay mô hình nguồn về sau: kiểm tra marker `window.masterViewer`, axes, jointZ, scope các biến và API trước; thay blob nén từ file mới, cập nhật hash nguồn và test. Không dùng HTML khác rồi chỉ đổi tên file vì extension phụ thuộc cấu trúc viewer V4.1. Giữ nguyên dữ liệu gốc để có thể đối chiếu hash/165 mesh; thêm tính năng trong extension dễ đọc. Test embedded provenance và smoke xác nhận 168 mesh đang gắn với model hiện tại, cần cập nhật nếu model thực sự thay đổi.
+
+### 19.6. Kiểm thử, đóng gói và phần chưa xác nhận
+
+Đã chạy **24/24 tests**: 13 bài Master/Slave cũ và 11 bài mới, gồm thứ tự/tám trường MOVE, shoulder duplicate, từng giới hạn, input không hợp lệ, latest-only/no replay, provenance asset, cấu hình 8N1, không tự phát lệnh lúc kết nối, RX không LF, short write, slider/spin, manual/realtime debounce, preset/reset nguyên tử, unplug/reconnect và quét COM trong worker.
+
+Kiểm tra native WebGL trên Windows xác nhận **168 mesh**, pose đồng bộ, J2=J1 và J7 mở/đóng thay đổi khoảng 64→4 mà giữ nguyên sáu góc tay. Ảnh QA tạm nằm trong `.tmp`, không đưa vào Git. Smoke source/frozen MOVE dùng loopback `loop://`, không mở COM vật lý; kiểm tra TX/RX và mô hình, khác với smoke GUI chỉ mở cửa sổ. Xem kết quả bản build mới nhất tại VALIDATION.
+
+Lệnh build thêm hidden import loopback; hook PyQtWebEngine thu QtWebEngineProcess, resources và locales:
+
+```powershell
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --noconsole --noupx --name Robot6DOF --collect-all cv2 --hidden-import serial.tools.list_ports_windows --hidden-import serial.urlhandler.protocol_loop main.py
+```
+
+`build.ps1` chạy suite, smoke GUI cũ, smoke MOVE source, đóng gói, smoke GUI/3D-MOVE/local Master/local Slave frozen và negative occupied-port. EXE mới lớn hơn bản 08/10 do WebEngine. Log MOVE tại `%LOCALAPPDATA%\Robot6DOF\uart-move.log`. Khi đọc VALIDATION, dùng hash mới, không nhầm hash 88 MB của bản cũ.
+
+**Còn cần kiểm tra:** firmware MOVE thật, driver COM/USB, chiều dấu/offset/tốc độ cơ khí, kẹp vật lý và stop behavior khi mất UART; chưa có phép đo với motor/robot thật hoặc máy Windows sạch. Mô hình bàn/giới hạn là preview; không có chống tự va chạm, motion planning, encoder feedback hoặc hardware ACK.

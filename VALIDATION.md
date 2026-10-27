@@ -1,4 +1,40 @@
-# Kết quả kiểm chứng — 08/10/2026
+# Kết quả kiểm chứng
+
+## Cập nhật 27/10/2026 — 3D + UART MOVE
+
+Môi trường bổ sung: Windows x64, Python 3.10.6, PyQtWebEngine 5.15.7 / QtWebEngine-Qt5 5.15.2; giữ bộ PyQt5/OpenCV/numpy/pyserial/PyInstaller ở mốc cũ.
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Toàn bộ unittest | **24/24 đạt** (13 cũ + 11 mới) |
+| Control cũ UDP loopback / watchdog | Khoảng 49,9–50,9 Hz trong hai lần chạy; watchdog SerialThread và ngắt link GUI khoảng 500,0 ms |
+| MOVE order, tám servo, J2=J1, từng giới hạn và delay | Đạt; HOME chính xác `MOVE 0 0 0 0 0 0 0 0 20\n` |
+| Latest mailbox / reconnect | Không replay lệnh chờ; không tự gửi HOME khi kết nối |
+| UART cấu hình 115200/8N1, đọc phản hồi | Đạt trên adapter giả và loopback |
+| Ghi thiếu khung / giả lập rút USB | Ngắt worker, không ghi TX thành công sai, hủy debounce/Realtime |
+| Slider/spin, preset, mở/đóng kẹp, reset nguyên tử | Đạt |
+| Realtime | Debounce 100 ms, chỉ gửi pose cuối; bật checkbox không tự gửi |
+| Quét COM | Trong QThread, giữ lựa chọn khi scan lại |
+| HTML nhúng | Hash nguồn khớp; không sửa file HTML ngoài dự án |
+| Native WebGL + J7 | 168 mesh; J7 mở/đóng 64→4 đơn vị minh họa, sáu góc tay giữ nguyên |
+| Góc thực trong mô hình ở mọi MIN/MAX | Đúng với native controls, gồm Base +97° và Wrist 1 +91°; không bị clamp về ±90° của HTML cũ |
+| Source `--uart-move --smoke-test` | Exit 0: TX/RX loop://, WebGL, pose 3D, shoulder duplicate, kẹp J7 |
+| Frozen EXE `--uart-move --smoke-test` | Exit 0: đủ TX/RX, WebGL và J7; không mở COM thật |
+| Frozen GUI thường, local Master/Slave | Exit 0; negative occupied-port local smoke exit 1 đúng mong đợi |
+| `build.ps1` | Hoàn tất toàn bộ suite/build/smoke; không cần custom hook |
+| `pip check` | Không có dependency xung đột |
+
+Mô hình nguồn: `MASTER_V4_1_XEM_CHUYEN_DONG.html`, SHA256 `d9ca15ad460434f9576b8f29ee8da62b1ae14ea5f5e9ccf27ec9cf2921fc6c93`. Kẹp mới là hình học minh họa, không phải CAD/độ mở đã hiệu chuẩn. Các kiểm tra UART MOVE dùng adapter giả/loopback; chưa kết nối COM vật lý hoặc điều khiển motor/robot thật.
+
+Binary mới tại **`E:\App_robot_6dof\dist\Robot6DOF.exe`**, **164.602.313 byte** (khoảng 157 MiB). SHA256:
+
+```text
+4065E06560D2DF4CB7A656F74DD8A583102C957CB6638258DC289BDA0B5EC09D
+```
+
+EXE bao gồm mô hình HTML và QtWebEngineProcess/resources/locales; không cần giữ đường dẫn mô hình nguồn hoặc tải thư viện 3D từ Internet. Chưa thử EXE trên một máy Windows sạch khác. Không dùng binary/hash ở mốc lịch sử 08/10 dưới đây để nhận diện bản có MOVE.
+
+## Mốc lịch sử — 08/10/2026
 
 Môi trường: Windows x64 (build 26200), Python 3.10.6, PyQt5 5.15.11, OpenCV 4.13.0, numpy 2.2.6, pyserial 3.5, PyInstaller 6.20.0 / hooks-contrib 2026.8.
 
