@@ -6,6 +6,12 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 **Tài liệu bàn giao:** xem [HANDOVER.md](HANDOVER.md) để nắm trạng thái dự án, bản đồ mã nguồn, hợp đồng firmware, thao tác test/vận hành, lỗi đã xử lý, bản EXE, kế hoạch nghiệm thu phần cứng và quy trình tiếp tục bảo trì. Kết quả kiểm chứng đã ghi nhận nằm trong [VALIDATION.md](VALIDATION.md).
 
+## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
+
+Sketch Arduino IDE cho ESP32-S3 nằm trong [firmware/as5600_uart](firmware/as5600_uart/README.md), gồm các module `.c/.h` và file `AS5600_UART.ino`. Bản làm việc được xuất tại `E:\code_robot6_dof` theo yêu cầu. Mặc định đọc 6 AS5600 có SDA riêng GPIO20/21/47/48/45/0 và SCL chung GPIO19; có thể cấu hình chỉ đọc 4 kênh. Xuất góc/trạng thái lên Serial Monitor bằng UART0 115200/8N1 qua cầu USB–UART. Đọc lưu ý GPIO19/20 dùng chung native USB và GPIO0/45 ảnh hưởng khởi động trong README firmware trước khi nạp.
+
+Luồng đo này là văn bản cho Serial Monitor, chưa phải dữ liệu NMEA DAT/HB/EMG hoặc lệnh MOVE dùng bởi ứng dụng. Firmware đo không thay đổi giao thức điều khiển hay thực hiện chuyển động robot.
+
 ## Điều khiển trực tiếp 3D + UART MOVE — bổ sung 27/10/2026
 
 **Bấm đúp [uart_move.cmd](uart_move.cmd)** để mở màn hình điều khiển mới. Cũng có thể mở EXE thường rồi bấm **3D + UART MOVE**, hoặc chạy:
