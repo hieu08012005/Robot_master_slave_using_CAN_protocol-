@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**Master 7 encoder điều khiển slave:** xem [firmware/robot_master7/README.md](firmware/robot_master7/README.md). Sketch `RobotMaster7` được xuất tại `E:\code_robot6_dof\robot 6 dof 100`, lấy tư thế khởi động làm HOME và gửi MOVE qua UART riêng GPIO17. E7 dùng SDA GPIO35; đọc lưu ý bộ nhớ Octal trước khi dùng chân này. Góc vai chung J1/J2 được giới hạn -30…30° theo giao giới hạn hai servo trong code slave tham chiếu.
+
 Sketch Arduino IDE cho ESP32-S3 nằm trong [firmware/as5600_uart](firmware/as5600_uart/README.md), gồm các module `.c/.h` và file `AS5600_UART.ino`. Bản làm việc được xuất tại `E:\code_robot6_dof` theo yêu cầu. Mặc định đọc 6 AS5600 có SDA riêng GPIO20/21/47/48/45/0 và SCL chung GPIO19; có thể cấu hình chỉ đọc 4 kênh. Xuất góc/trạng thái lên Serial Monitor bằng UART0 115200/8N1 qua cầu USB–UART. Đọc lưu ý GPIO19/20 dùng chung native USB và GPIO0/45 ảnh hưởng khởi động trong README firmware trước khi nạp.
 
 Luồng đo này là văn bản cho Serial Monitor, chưa phải dữ liệu NMEA DAT/HB/EMG hoặc lệnh MOVE dùng bởi ứng dụng. Firmware đo không thay đổi giao thức điều khiển hay thực hiện chuyển động robot.
