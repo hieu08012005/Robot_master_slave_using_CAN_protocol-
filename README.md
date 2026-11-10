@@ -12,6 +12,8 @@ Sketch Arduino IDE cho ESP32-S3 nằm trong [firmware/as5600_uart](firmware/as56
 
 Luồng đo này là văn bản cho Serial Monitor, chưa phải dữ liệu NMEA DAT/HB/EMG hoặc lệnh MOVE dùng bởi ứng dụng. Firmware đo không thay đổi giao thức điều khiển hay thực hiện chuyển động robot.
 
+**Test từng module (10/11/2026):** mở [AS5600_Single_Test.ino](firmware/as5600_uart/AS5600_Single_Test/AS5600_Single_Test.ino) trong Arduino IDE. Sketch độc lập dùng Wire, SDA GPIO20/SCL GPIO19, UART 115200/8N1; vẫn xuất góc khi cảnh báo nam châm, kèm STATUS/MD/ML/MH/AGC/MAG. Xem [hướng dẫn test một encoder](firmware/as5600_uart/AS5600_Single_Test/README.md) để lần lượt thay module vào cùng bộ dây.
+
 ## Điều khiển trực tiếp 3D + UART MOVE — bổ sung 27/10/2026
 
 **Bấm đúp [uart_move.cmd](uart_move.cmd)** để mở màn hình điều khiển mới. Cũng có thể mở EXE thường rồi bấm **3D + UART MOVE**, hoặc chạy:

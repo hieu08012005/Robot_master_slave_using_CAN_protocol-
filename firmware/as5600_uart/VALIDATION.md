@@ -1,5 +1,12 @@
 # Kết quả kiểm thử firmware AS5600 — 03/11/2026
 
+## Bổ sung sketch test một encoder — 10/11/2026: PASS
+
+- Thư mục `AS5600_Single_Test`, dùng Wire phần cứng, mặc định SDA=GPIO20 và SCL=GPIO19, UART0 115200/8N1.
+- `python tests/run_single_tests.py`: PASS với C11 và `-Wall -Wextra -Werror -pedantic -O2`. Kiểm tra địa chỉ thanh ghi/độ dài, mask 12 bit, góc biên, giữ raw để chẩn đoán khi cảnh báo nam châm, cả 16 tổ hợp lỗi đọc độc lập giữa STATUS/ANGLE/AGC/MAGNITUDE, xóa dữ liệu cũ và cờ ML/MH đồng thời.
+- Arduino CLI 1.2.0 + esp32 2.0.17, FQBN `esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=hwcdc,UploadMode=default`: build/link PASS; flash **275005 byte**, RAM tĩnh **18704 byte**. Chỉ sử dụng Wire tích hợp sẵn.
+- Chưa nạp lên ESP32-S3 hoặc kiểm chứng góc/UART trên phần cứng trong phiên này. Dữ liệu trường được đọc tuần tự; góc có cảnh báo chỉ phục vụ chẩn đoán.
+
 ## Host tests: PASS
 
 Đã chạy `python tests/run_tests.py` bằng Python 3.14 và GCC, với `-std=c11 -Wall -Wextra -Werror -pedantic -O2`.

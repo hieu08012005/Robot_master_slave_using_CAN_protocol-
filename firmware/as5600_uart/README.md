@@ -1,5 +1,7 @@
 # Đọc AS5600 bằng ESP32-S3, xem trên Serial Monitor
 
+**Test từng encoder riêng (10/11/2026):** mở [AS5600_Single_Test/AS5600_Single_Test.ino](AS5600_Single_Test/AS5600_Single_Test.ino). Bản này dùng Wire đọc một module, vẫn hiện góc khi cảnh báo nam châm, kèm STATUS/MD/ML/MH, AGC và MAG để chẩn đoán. Xem [hướng dẫn test từng cái](AS5600_Single_Test/README.md); mặc định SDA GPIO20, SCL GPIO19.
+
 Mở `AS5600_UART/AS5600_UART.ino` trong Arduino IDE. Các file `.c` và `.h` cùng thư mục sẽ tự được biên dịch. Không cần cài thư viện AS5600 hoặc SoftwareWire.
 
 Bạn mô tả 4 cảm biến nhưng liệt kê chân encoder 1–6, nên bản mặc định đọc **6 cảm biến**. Nếu chỉ dùng 4 con, sửa `#define ENCODER_COUNT 6` thành `4` trong `app_config.h`; lúc đó chỉ đọc SDA1–SDA4. Code chỉ đo góc và xuất văn bản lên Serial Monitor, không điều khiển động cơ.
