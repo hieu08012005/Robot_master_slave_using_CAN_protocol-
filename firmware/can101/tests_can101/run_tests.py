@@ -1,0 +1,20 @@
+from pathlib import Path
+import shutil
+import subprocess
+root=Path(__file__).resolve().parents[1]
+master=root/'code_master_101'
+slave=root/'code_slave_101'
+for name in ('protocol.h','protocol.c','can_io.h'):
+    assert (master/name).read_bytes()==(slave/name).read_bytes(), name
+build=root/'.build'/'can_tests'
+build.mkdir(parents=True,exist_ok=True)
+exe=build/'can_tests.exe'
+gcc=shutil.which('gcc')
+assert gcc, 'GCC required'
+subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(slave),'-I',str(master),
+    str(Path(__file__).with_name('test_can.c')),str(slave/'protocol.c'),str(slave/'slave_state.c'),str(master/'master_control.c'),'-lm','-o',str(exe)],check=True)
+subprocess.run([str(exe)],check=True)
+bus_exe=build/'bus_tests.exe'
+subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(master),
+    str(Path(__file__).with_name('test_bus7.c')),str(master/'soft_i2c_parallel.c'),str(master/'as5600.c'),'-o',str(bus_exe)],check=True)
+subprocess.run([str(bus_exe)],check=True)

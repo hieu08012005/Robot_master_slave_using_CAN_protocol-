@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**CAN 101 + WebSocket (15/11/2026):** [firmware/can101/code_master_101/README.md](firmware/can101/code_master_101/README.md) mô tả cặp ESP32-S3 master/Uno slave dùng MCP2515 8 MHz/TJA1050, CAN 125 kbit/s. Bản xuất tại `E:\code_robot6_dof\code_master_101` và `E:\code_robot6_dof\code_slave_101`. Giữ chuỗi MOVE ở tầng ứng dụng, phân mảnh/CRC/session trên CAN; servo chạy không chặn, watchdog 500 ms, stop latch và ARM cục bộ. ESP32 phát Wi-Fi và web theo dõi có STOP. Đây là cặp firmware riêng; không thay giao thức UART của ứng dụng Windows.
+
 **Master 7 encoder điều khiển slave:** xem [firmware/robot_master7/README.md](firmware/robot_master7/README.md). Sketch `RobotMaster7` được xuất tại `E:\code_robot6_dof\robot 6 dof 100`, lấy tư thế khởi động làm HOME và gửi MOVE qua UART riêng GPIO17. E7 dùng SDA GPIO35; đọc lưu ý bộ nhớ Octal trước khi dùng chân này. Góc vai chung J1/J2 được giới hạn -30…30° theo giao giới hạn hai servo trong code slave tham chiếu.
 
 Sketch Arduino IDE cho ESP32-S3 nằm trong [firmware/as5600_uart](firmware/as5600_uart/README.md), gồm các module `.c/.h` và file `AS5600_UART.ino`. Bản làm việc được xuất tại `E:\code_robot6_dof` theo yêu cầu. Mặc định đọc 6 AS5600 có SDA riêng GPIO20/21/47/48/45/0 và SCL chung GPIO19; có thể cấu hình chỉ đọc 4 kênh. Xuất góc/trạng thái lên Serial Monitor bằng UART0 115200/8N1 qua cầu USB–UART. Đọc lưu ý GPIO19/20 dùng chung native USB và GPIO0/45 ảnh hưởng khởi động trong README firmware trước khi nạp.

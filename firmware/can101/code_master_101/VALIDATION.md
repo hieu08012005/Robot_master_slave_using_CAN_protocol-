@@ -1,0 +1,46 @@
+# Kiểm chứng CAN 101 — 15/11/2026
+
+## Build phần cứng: PASS
+
+Arduino CLI 1.2.0; esp32 2.0.17; Arduino AVR Boards 1.8.6. Các thư viện: autowp-mcp2515 1.3.1, WebSockets 2.7.2, Adafruit PWM Servo Driver Library 3.0.3, Adafruit BusIO 1.17.4.
+
+| Sketch | Board | Flash | RAM tĩnh |
+|---|---|---:|---:|
+| code_master_101 | esp32:esp32:esp32s3, CDCOnBoot=default, USBMode=hwcdc, UploadMode=default | 762325 byte | 47008 byte |
+| code_slave_101 | arduino:avr:uno | 12274 byte | 710 byte |
+
+Uno còn 1338 byte SRAM ngoài các biến tĩnh để dùng stack/heap. Sketch Uno không dùng String/malloc trong vòng lặp. Số RAM không thay thế thử tải phần cứng.
+
+## Kiểm thử C: PASS
+
+`python tests_can101/run_tests.py` biên dịch các file C thật bằng GCC C11 với `-Wall -Wextra -Werror -pedantic`:
+
+- Chuỗi MOVE đúng, parser từ chối thiếu/thừa trường, sai J2, quá giới hạn, quá dài, thiếu LF.
+- CRC CCITT-FALSE vector chuẩn và đổi từng bit của một packet đều không được chấp nhận.
+- Ghép gói, mất từng fragment, đảo thứ tự, session sai, duplicate/replay, wrap sequence 255→0, assembly timeout.
+- STOP hủy mục tiêu, không bước tiếp; heartbeat không tự ARM; cần heartbeat mới đúng token và thao tác ARM; watchdog cả heartbeat và MOVE (heartbeat một mình không giữ cho phép chuyển động).
+- Mục tiêu mới nhất thay mục tiêu cũ, nội suy không chặn, kẹp chạy sau tay, tràn millis.
+- Zero khởi động, qua 0°/360°, mapping 7→8 và giới hạn vai; lỗi encoder thứ 7 khóa và chỉ rearm thủ công.
+- Mô hình cạnh SDA/SCL 7 kênh: dữ liệu riêng, ACK/NACK, repeated START/STOP, SDA/SCL kẹt và hồi phục.
+- Xác nhận protocol.c/.h và can_io.h giống nhau byte-for-byte giữa master/slave.
+
+## Web smoke: PASS
+
+`node tests_can101/web_smoke.cjs`, Playwright 1.56.1 + Chrome headless, desktop 1200×950 và mobile 390×844:
+
+- Không có lỗi JavaScript, không tràn ngang toàn trang trên mobile; đã xem ảnh desktop/mobile.
+- Đúng mapping J1/J2 và bảy encoder, phân biệt target/PWM slave.
+- STOP gửi lệnh nhưng chỉ báo xác nhận khi slave báo khóa; PREPARE chỉ sẵn sàng khi đủ zero/cảm biến/CAN.
+- Lỗi nam châm, mất CAN và dữ liệu quá hạn: cảnh báo/ẩn dữ liệu, chặn thao tác cho phép.
+
+WebSocket phía trình duyệt được giả lập, chưa kiểm tra Wi-Fi/WebSocket trên board thật.
+
+## Đối chiếu source Uno
+
+Đã đọc và kiểm tra parser, baud, bảng HOME/chiều/giới hạn của `E:\code_robot6_dof\code_uno_robot_6_dof\ArmRobot.ino`. SHA256 trước/sau: `440583044e1b0e7e6fb263a7a238614a4fe5b1a09d09fd795cda5b811f23dc61`. Code gốc không sửa. Kiểm tra mọi góc nguyên trong các giới hạn gửi đều nằm trong giới hạn servo/PWM của source đó.
+
+## Chưa xác nhận trên phần cứng
+
+Chưa nạp board, chưa đo CAN vật lý/termination/chuyển mức SPI, thời gian dừng cơ khí, nhiễu nguồn, độ ổn định AP dưới tải, GPIO35 trên biến thể board thực tế, chiều khớp/tỉ số truyền hoặc hiệu chuẩn PWM servo. Cần thử từng khớp nhỏ từ HOME, rút CAN, tắt master, tháo encoder, nhấn STOP web/nút dây, và kiểm tra không tự chạy lại trước khi vận hành robot.
+
+Chỉ bổ sung firmware và web nhúng, không thay đổi PyQt5/EXE Windows; không cần frozen EXE smoke cho thay đổi này. Build output, npm packages, screenshots kiểm thử và log chỉ nằm trong `.build/`, không đưa vào Git.
