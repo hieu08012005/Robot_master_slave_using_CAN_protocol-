@@ -10,6 +10,8 @@
 #include "can_io.h"
 #include "protocol.h"
 #include "web_page.h"
+#include "wifi_start.h"
+#include "esp_system.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32S3) || ARDUINO_USB_CDC_ON_BOOT
 #error "Select ESP32S3 and disable USB CDC On Boot; encoders use GPIO19/20"
 #endif
@@ -21,6 +23,7 @@ WebServer http(WIFI_HTTP_PORT);
 WebSocketsServer websocket(WIFI_WS_PORT);
 std::atomic<bool> webStop(false),webPrepare(false);
 std::atomic<int> prepareResult(0);
+std::atomic<bool> apReady(false);
 portMUX_TYPE snapshotMux=portMUX_INITIALIZER_UNLOCKED;
 struct Snapshot {
     uint32_t sampledAt,statusAt,anglesAt;bool hasStatus,hasAngles,stop,armed,calibrated;
@@ -57,10 +60,16 @@ void wsEvent(uint8_t id,WStype_t type,uint8_t *payload,size_t len){
     }else if(len==7 && !memcmp(payload,"PREPARE",7))webPrepare.store(true);
 }
 void networkTask(void*){
-    WiFi.mode(WIFI_AP);WiFi.softAP(WIFI_AP_NAME,WIFI_AP_PASSWORD);
+    while(!startRobotAP()){
+        webStop.store(true);
+        Serial.println("[WIFI] Retry in 3 seconds; motion stays locked");
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
     http.on("/",HTTP_GET,[]{http.send_P(200,"text/html; charset=utf-8",WEB_PAGE);});
     http.begin();websocket.begin();websocket.onEvent(wsEvent);
     websocket.enableHeartbeat(2000,1000,2);
+    Serial.println("[WEB] HTTP=80 WebSocket=81 ready");
+    apReady.store(true);
     uint32_t last=0;
     for(;;){
         http.handleClient();websocket.loop();uint32_t now=millis();
@@ -94,18 +103,39 @@ void networkTask(void*){
 }
 void setup(){
     Serial.begin(115200,SERIAL_8N1,43,44);
-    SPI.begin(CAN_SCK_PIN,CAN_MISO_PIN,CAN_MOSI_PIN,CAN_CS_PIN);
-    canOK=canbus.begin();master_init(&control);
+    Serial.println("\r\n[BOOT] MASTER101 setup entered");
+    Serial.printf("[BOOT] SDK=%s resetReason=%d heap=%lu PSRAM=%lu\r\n",
+        ESP.getSdkVersion(),(int)esp_reset_reason(),(unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getPsramSize());
+    master_init(&control);
     for(unsigned i=0;i<7;i++)samples[i].result=AS5600_I2C_ERROR;
+    publish(millis());
+    Serial.println("[BOOT] Creating network task before CAN/encoders");
+    if(xTaskCreatePinnedToCore(networkTask,"robot-web",8192,nullptr,1,nullptr,0)!=pdPASS){
+        Serial.println("[BOOT] ERROR: network task allocation failed");webStop.store(true);
+    }
+    uint32_t wifiWait=millis();
+    while(!apReady.load() && (uint32_t)(millis()-wifiWait)<5000U)delay(10);
+    Serial.printf("[BOOT] WiFi ready=%u; initializing SPI/MCP2515\r\n",(unsigned)apReady.load());
+    SPI.begin(CAN_SCK_PIN,CAN_MISO_PIN,CAN_MOSI_PIN,CAN_CS_PIN);
+    canOK=canbus.begin();
+    Serial.printf("[CAN] init=%s\r\n",canOK?"OK":"FAILED");
+    Serial.println("[ENC] Initializing SDA GPIO20,21,47,48,45,0,35; check GPIO35 memory conflict");
     parallel_i2c_io_t io;sensorsOK=platform_esp32_init(&io)&&parallel_i2c_init(&bus,&io,7,10,1000);
     bootAt=millis();publish(bootAt);
-    if(xTaskCreatePinnedToCore(networkTask,"robot-web",8192,nullptr,1,nullptr,0)!=pdPASS)latchStop();
+    Serial.printf("[ENC] init=%s\r\n",sensorsOK?"OK":"FAILED");
     if(!canOK || !sensorsOK)latchStop();
     Serial.println("MASTER101: CAN 125k / MCP8MHz. WiFi Robot6DOF-101, pass robot101can, http://192.168.4.1");
     Serial.println("Giu HOME 3s + 50 mau. Slave can nhan ARM tai D4. STOP web khong tu rearm slave.");
 }
 void loop(){
     uint32_t now=millis();
+    static uint32_t diagnosticAt=0;
+    if((uint32_t)(now-diagnosticAt)>=5000U){
+        diagnosticAt=now;
+        Serial.printf("[RUN] uptime=%lu AP=%u CANinit=%u CANerr=0x%02X encInit=%u state=%u zero=%u/50 locked=%u\r\n",
+            (unsigned long)now,(unsigned)apReady.load(),(unsigned)canOK,(unsigned)canError,
+            (unsigned)sensorsOK,(unsigned)control.mode,control.count,(unsigned)stopLatched);
+    }
     if(webStop.exchange(false)){latchStop();webPrepare.store(false);}
     if(canOK){canError=canbus.errors();if(canError){latchStop();canbus.clearOverflow();}}
     if(hasStatus && (uint32_t)(now-statusAt)>CONTROL_TIMEOUT_MS)latchStop();

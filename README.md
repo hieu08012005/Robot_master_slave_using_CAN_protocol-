@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**Chẩn đoán Wi-Fi CAN101 (17/11/2026):** master có log boot/AP/CAN/encoder, khởi tạo Wi-Fi trước ngoại vi và thử lại khi lỗi. Sketch kiểm tra Wi-Fi độc lập ở [firmware/can101/WiFi_Test_101](firmware/can101/WiFi_Test_101/README.md), bản xuất `E:\code_robot6_dof\WiFi_Test_101`. Xem mục “Không thấy Wi-Fi” trong README master.
+
 **CAN 101 + WebSocket (15/11/2026):** [firmware/can101/code_master_101/README.md](firmware/can101/code_master_101/README.md) mô tả cặp ESP32-S3 master/Uno slave dùng MCP2515 8 MHz/TJA1050, CAN 125 kbit/s. Bản xuất tại `E:\code_robot6_dof\code_master_101` và `E:\code_robot6_dof\code_slave_101`. Giữ chuỗi MOVE ở tầng ứng dụng, phân mảnh/CRC/session trên CAN; servo chạy không chặn, watchdog 500 ms, stop latch và ARM cục bộ. ESP32 phát Wi-Fi và web theo dõi có STOP. Đây là cặp firmware riêng; không thay giao thức UART của ứng dụng Windows.
 
 **Master 7 encoder điều khiển slave:** xem [firmware/robot_master7/README.md](firmware/robot_master7/README.md). Sketch `RobotMaster7` được xuất tại `E:\code_robot6_dof\robot 6 dof 100`, lấy tư thế khởi động làm HOME và gửi MOVE qua UART riêng GPIO17. E7 dùng SDA GPIO35; đọc lưu ý bộ nhớ Octal trước khi dùng chân này. Góc vai chung J1/J2 được giới hạn -30…30° theo giao giới hạn hai servo trong code slave tham chiếu.

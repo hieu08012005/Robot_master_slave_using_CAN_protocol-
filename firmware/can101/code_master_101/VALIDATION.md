@@ -1,5 +1,12 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## Bổ sung chẩn đoán AP — 17/11/2026
+
+- Master bắt đầu task Wi-Fi trước khi khởi tạo CAN/GPIO encoder; log ngay đầu setup, log reset reason/SDK, kiểm tra kết quả mode/APConfig/softAP, retry 3 giây. AP cấu hình explicit IP 192.168.4.1, kênh 1, không ẩn SSID. Log trạng thái vòng điều khiển mỗi 5 giây. Giữ khóa chuyển động và không thay HOME/protocol.
+- Build lại bằng cấu hình/thư viện Arduino IDE thực tế: master **764521 byte flash / 47016 byte RAM**, WiFi_Test_101 **707297 byte flash / 44552 byte RAM**, esp32 2.0.17, FQBN ESP32S3 như dưới: PASS.
+- Host tests CAN/encoder và web smoke desktop/mobile chạy lại PASS. Hai bản wifi_start.h có SHA256 giống nhau. Không thêm test giả lập kết quả radio vì chưa kiểm chứng được AP vật lý bằng host test.
+- Log phần cứng người dùng mới tới ESP-IDF v4.4.3/scheduler, chưa có log ứng dụng; chưa xác định nguyên nhân không thấy Wi-Fi. Chưa nạp bản mới, chưa xác nhận điện thoại nhìn thấy SSID. Cần lấy log sau RESET và thử bản Wi-Fi độc lập để phân biệt lỗi board/nguồn/firmware với ngoại vi.
+
 ## Build phần cứng: PASS
 
 Arduino CLI 1.2.0; esp32 2.0.17; Arduino AVR Boards 1.8.6. Các thư viện: autowp-mcp2515 1.3.1, WebSockets 2.7.2, Adafruit PWM Servo Driver Library 3.0.3, Adafruit BusIO 1.17.4.

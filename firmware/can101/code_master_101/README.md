@@ -6,6 +6,26 @@ Mở `code_master_101.ino` trong Arduino IDE. Nạp cho **ESP32-S3**. Nạp bả
 
 ## 1. Đấu master
 
+### Không thấy Wi-Fi — bổ sung 17/11/2026
+
+Mạng mong đợi là **Robot6DOF-101**, kênh 1, SSID không ẩn, Wi-Fi 2.4 GHz. Không cần CAN hoặc lấy HOME xong để phát AP. Firmware mới khởi tạo Wi-Fi trước CAN/encoder, kiểm tra kết quả, thử lại sau 3 giây nếu lỗi và in log UART0 115200 qua cổng USB–UART:
+
+```text
+[BOOT] MASTER101 setup entered
+[WIFI] Starting visible AP on channel 1...
+[WIFI] AP_OK SSID=Robot6DOF-101 IP=192.168.4.1 channel=1 hidden=0
+[WEB] HTTP=80 WebSocket=81 ready
+[CAN] init=OK
+[ENC] init=OK
+[RUN] uptime=... AP=1 ...
+```
+
+`[WIFI] ERROR` cho biết bước thất bại; `AP_OK` chỉ xác nhận API thành công, vẫn cần kiểm tra bằng điện thoại thật. Nếu chỉ thấy log ESP-IDF tới `Starting scheduler` mà không có `[BOOT]`, chưa xác nhận chương trình vào `setup()`; kiểm tra đúng sketch/board/port, nhấn RESET và lấy toàn bộ log kể cả crash/reset lặp. Không kết luận nguồn hay GPIO35 chỉ từ log này.
+
+Để cô lập: tắt nguồn, tháo encoder và MCP2515, cấp ESP32 riêng bằng cáp USB tốt qua cổng USB–UART. Nạp sketch **`../WiFi_Test_101/WiFi_Test_101.ino`**; nó chỉ phát AP và trang HTTP báo Wi-Fi OK, không cấu hình chân encoder/CAN. Nếu test riêng phát được nhưng master đầy đủ không phát, nối lại từng phần khi tắt nguồn, kiểm tra điểm log cuối và nguồn/chân/bộ nhớ. Không nạp bản test lên master khi slave đang được cho phép chạy. Nếu dùng N16R8/N8R8 có Octal PSRAM, xác minh GPIO35 trước khi nối E7; đổi chân phù hợp theo schematic. Không đổi GPIO chỉ để thử khi chưa sửa dây tương ứng.
+
+Nên dùng board package **esp32 2.0.17** đã build kiểm tra. Log người dùng gửi báo IDF v4.4.3 và chưa có log ứng dụng; không đủ xác định phiên bản board package hoặc nguyên nhân mất AP.
+
 | Tín hiệu | ESP32-S3 | Ghi chú |
 |---|---|---|
 | SDA encoder E1…E7 | 20, 21, 47, 48, 45, 0, 35 | Giữ cách đấu đã test; 7 SDA tách biệt |
