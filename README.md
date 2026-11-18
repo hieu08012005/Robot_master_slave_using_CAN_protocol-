@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**Test CAN độc lập (18/11/2026):** sketch [CAN_Test_101](firmware/can101/CAN_Test_101/README.md), bản xuất `E:\code_robot6_dof\CAN_Test_101`. Chỉ MCP2515 8 MHz/CAN 125 kbit/s, gửi một frame mỗi 100 ms, ID 0x123/124/125 và dữ liệu có bộ đếm; Serial phân biệt lần thử với ACK thực tế. Có thể nạp cùng sketch lên Uno làm node thứ hai (ID 0x321/322/323). Không Wi-Fi/encoder/servo; xem README để đo SPI và CAN đúng chân.
+
 **Chẩn đoán Wi-Fi CAN101 (17/11/2026):** master có log boot/AP/CAN/encoder, khởi tạo Wi-Fi trước ngoại vi và thử lại khi lỗi. Sketch kiểm tra Wi-Fi độc lập ở [firmware/can101/WiFi_Test_101](firmware/can101/WiFi_Test_101/README.md), bản xuất `E:\code_robot6_dof\WiFi_Test_101`. Xem mục “Không thấy Wi-Fi” trong README master.
 
 **CAN 101 + WebSocket (15/11/2026):** [firmware/can101/code_master_101/README.md](firmware/can101/code_master_101/README.md) mô tả cặp ESP32-S3 master/Uno slave dùng MCP2515 8 MHz/TJA1050, CAN 125 kbit/s. Bản xuất tại `E:\code_robot6_dof\code_master_101` và `E:\code_robot6_dof\code_slave_101`. Giữ chuỗi MOVE ở tầng ứng dụng, phân mảnh/CRC/session trên CAN; servo chạy không chặn, watchdog 500 ms, stop latch và ARM cục bộ. ESP32 phát Wi-Fi và web theo dõi có STOP. Đây là cặp firmware riêng; không thay giao thức UART của ứng dụng Windows.
