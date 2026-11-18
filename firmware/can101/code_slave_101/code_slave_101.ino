@@ -49,6 +49,7 @@ void setup(){
         for(uint8_t i=0;i<8;i++)if(!writeJoint(i))pwmOK=false;
     }
     SPI.begin();canOK=canbus.begin();
+    Serial.print(F("[CAN] init="));Serial.println(canOK?F("OK"):F("FAILED"));
     // HOME is loaded, outputs remain disabled until the local ARM button.
     Serial.println(F("SLAVE101 CAN125K/8MHz. HOME=0. Close STOP circuit, wait master ready, press ARM D4."));
     wdt_enable(WDTO_1S);

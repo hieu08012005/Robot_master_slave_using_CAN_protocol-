@@ -1,5 +1,14 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## Sửa khởi tạo CAN one-shot — 18/11/2026
+
+- Tái hiện lỗi **autowp-mcp2515 1.3.1**: `setNormalOneShotMode()` so sánh CANSTAT.OPMOD đã mask 0xE0 với OSM=0x08, trả FAIL dù chip đã vào normal/OSM. Bản cũ vì vậy gán canOK=false, bỏ qua gửi và polling sau setup. Các host test trước chưa liên kết driver MCP2515 nên chưa phát hiện lỗi này.
+- Sửa `can_io.h` đồng bộ master/slave: normal mode, ghi riêng CANCTRL.OSM, đọc lại CANCTRL và CANSTAT để xác nhận. Không sửa thư viện dùng chung; vẫn one-shot để tránh phát lại MOVE cũ. Uno bổ sung log `[CAN] init=OK/FAILED`.
+- `python tests_can101/run_can_io_test.py --library 'G:\arduino ide\thu_vien_ide\libraries\autowp-mcp2515'`: PASS. Biên dịch **mcp2515.cpp thật** cùng wrapper dự án và mô hình SPI/thanh ghi; tái hiện lỗi cũ, xác nhận normal/OSM/8 MHz–125 kbit/s, STOP TXB2, buffer bận, MOVE TXB0 và abort không hủy STOP; từ chối module vắng hoặc OSM không ghi được.
+- `python tests_can101/run_tests.py`: PASS (giao thức, stop/rearm/watchdog/calibration, bus encoder 7 kênh).
+- Arduino CLI dùng cấu hình Arduino IDE thực tế: ESP32-S3 **764733 byte flash / 47016 byte RAM**, Uno **12488 byte flash / 709 byte RAM**: PASS. Không thay GUI/web, không cần GUI/frozen EXE smoke cho bản sửa driver này.
+- Chưa nạp board hoặc xác nhận xung CAN/SPI thực tế. Log TinyUF2 người dùng gửi trước đó chưa xác nhận master đang chạy; cần nạp đúng firmware theo board thực tế và đọc log `[BOOT] MASTER101`, `[CAN] init=OK` trước khi đo. Hướng dẫn CS/SCK/MISO, decoder SPI/CAN và kiểm tra điện áp/ACK trong README.
+
 ## Bổ sung chẩn đoán AP — 17/11/2026
 
 - Master bắt đầu task Wi-Fi trước khi khởi tạo CAN/GPIO encoder; log ngay đầu setup, log reset reason/SDK, kiểm tra kết quả mode/APConfig/softAP, retry 3 giây. AP cấu hình explicit IP 192.168.4.1, kênh 1, không ẩn SSID. Log trạng thái vòng điều khiển mỗi 5 giây. Giữ khóa chuyển động và không thay HOME/protocol.

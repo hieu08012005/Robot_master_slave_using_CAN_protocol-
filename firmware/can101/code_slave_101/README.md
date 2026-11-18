@@ -6,6 +6,8 @@ Mở `code_slave_101.ino`, chọn **Arduino Uno**. Firmware này đi cùng `../c
 
 Thạch anh MCP2515 **8 MHz**, CAN **125 kbit/s**, transceiver **TJA1050 5 V**. Cài `autowp-mcp2515`, `Adafruit PWM Servo Driver Library` và `Adafruit BusIO`.
 
+Bản 18/11/2026 sửa lỗi khởi tạo one-shot của autowp 1.3.1 trong wrapper `can_io.h`; cần nạp lại **cả Uno và ESP32**. Sau RESET xem `[CAN] init=OK` ở Serial Monitor 115200. Uno vẫn gửi status khi chưa ARM nếu CAN khởi tạo tốt; không cần mở servo để đo bus. Xem phần đo CAN/SPI trong README master; lưu ý **MISO Uno D12, còn SCK D13**, khác ESP32 MISO GPIO13/SCK GPIO12.
+
 HOME robotAngle là 0 cả 8 kênh. Các zero servo giữ nguyên **83,100,100,83,82,82,82,84**, chiều **+1,-1,+1,+1,+1,+1,+1,+1**. Servo dùng CH0…CH7. Code nạp HOME lúc boot nhưng giữ OE HIGH tới khi ARM tại chỗ; đặt robot thẳng trước khi bắt đầu.
 
 Sau master lấy zero và bấm cho phép master trên web, nhấn ARM D4 tại Uno để chạy. Lỗi/STOP/timeout 500 ms hủy mục tiêu và khóa; heartbeat không mở khóa. Muốn chạy lại phải khắc phục lỗi và thao tác lại từ master rồi ARM tại Uno. Serial Monitor 115200 chỉ để đọc thông báo, không nhận MOVE bằng UART.

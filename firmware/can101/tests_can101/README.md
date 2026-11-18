@@ -8,6 +8,14 @@ python tests_can101/run_tests.py
 
 Cần Python và GCC trong PATH. Không cần phần cứng; test liên kết trực tiếp các module C thật. Mã kiểm thử không được Arduino build vì nằm ngoài hai thư mục sketch.
 
+Regression khởi tạo CAN với source thư viện **autowp-mcp2515 1.3.1 thật** (cần g++):
+
+```powershell
+python tests_can101/run_can_io_test.py --library 'G:\arduino ide\thu_vien_ide\libraries\autowp-mcp2515'
+```
+
+Đổi đường dẫn theo nơi cài thư viện. Test mô hình SPI/thanh ghi liên kết `mcp2515.cpp` thật: tái hiện `setNormalOneShotMode()` trả FAIL; wrapper mới khởi tạo thành công và xác nhận OSM/normal/125 kbit/s, gửi STOP đúng buffer, không ghi đè buffer bận, abort chỉ hủy MOVE, từ chối chip vắng hoặc OSM không ghi được. Test này chưa xác nhận transceiver/bus/ACK vật lý. Nếu đổi phiên bản thư viện, cần đối chiếu lại test tái hiện lỗi 1.3.1.
+
 Web smoke dùng Node.js, Chrome cài tại đường dẫn mặc định và Playwright:
 
 ```powershell

@@ -26,6 +26,23 @@ Mạng mong đợi là **Robot6DOF-101**, kênh 1, SSID không ẩn, Wi-Fi 2.4 G
 
 Nên dùng board package **esp32 2.0.17** đã build kiểm tra. Log người dùng gửi báo IDF v4.4.3 và chưa có log ứng dụng; không đủ xác định phiên bản board package hoặc nguyên nhân mất AP.
 
+### Không thấy xung CAN/SPI — sửa 18/11/2026
+
+Đã tái hiện lỗi với source thư viện **autowp-mcp2515 1.3.1** đang cài: `setNormalOneShotMode()` so sánh `CANSTAT & 0xE0` với `0x08` (bit OSM ở CANCTRL), nên trả lỗi dù chip đã vào normal/one-shot. Code cũ nhận `CAN init=FAILED`, sau đó bỏ qua polling/gửi định kỳ; vì vậy có thể chỉ thấy SPI lúc khởi động rồi im. Bản sửa trong `can_io.h` của **cả master và slave** gọi normal mode rồi bật và đọc lại OSM ở CANCTRL; đồng thời xác nhận CANSTAT normal. Vẫn giữ one-shot, không bật tự phát lại lệnh MOVE. Không cần sửa thư viện cài chung. Nạp lại cả hai sketch.
+
+Sau RESET phải có `[BOOT] MASTER101 setup entered` và `[CAN] init=OK` trên master; Uno cũng in `[CAN] init=OK`. Nếu chỉ có `Project name: tinyuf2` / `Loaded app ... 0x410000` như log đã gửi, log đó đang chạy TinyUF2, chưa chứng minh firmware robot chạy. Kiểm tra đúng board thực tế, sketch, cổng nạp và kết quả upload trước khi đo ngoại vi; không tự đổi/ghi đè bootloader khi chưa xác định board.
+
+Master khi đang khóa vẫn **yêu cầu gửi STOP ID 0x080, data E5 7A mỗi 50 ms**, miễn CAN khởi tạo tốt và vòng lặp chạy. Không cần zero/ARM để có lưu lượng này. Uno yêu cầu gửi status ID 0x300 mỗi 100 ms, kèm telemetry. Lệnh MOVE chỉ có sau zero + PREPARE + ARM. Việc API chấp nhận gửi không xác nhận slave đã nhận; cần node CAN hoạt động để ACK, nguồn/termination/tốc độ đúng và không bus-off.
+
+Đo theo thứ tự, GND logic analyzer nối GND mạch, lấy mẫu 10–24 MHz nếu máy hỗ trợ, bắt đầu capture **trước khi RESET**:
+
+1. Đo **CS GPIO10 và SCK GPIO12** trên ESP32 (Uno: D10/D13). Nếu cả hai không hoạt động cả lúc RESET, kiểm tra firmware đang chạy, đúng chân và cấu hình capture trước.
+2. Đo MOSI GPIO11 và MISO GPIO13 trên ESP32 (**Uno MISO là D12**). Dùng decoder **SPI mode 0, MSB first**, CS active LOW, clock khoảng 1 MHz. MISO là dữ liệu trả về; đọc byte 0 có thể không có cạnh nên không thể kết luận chỉ bằng một đường MISO phẳng. SO/MISO chỉ được chip điều khiển trong giao dịch đọc; ngoài CS active có thể high-impedance.
+3. Nếu CS/SCK/MOSI hoạt động nhưng init FAILED: kiểm tra nguồn module, GND, SI↔MOSI, SO↔MISO, CS, chuyển mức SPI và thạch anh. Module TJA1050 thường cấp 5 V; MISO về ESP32 cần hạ mức 3.3 V.
+4. Khi SPI/init đã tốt, đo phía logic **TXCAN/RXCAN của MCP2515** (TXD/RXD của TJA1050 nếu tiếp cận được) bằng decoder **CAN 125000 bit/s**, không đảo mức cho RXD thông thường. Xác nhận ngưỡng/điện áp chịu được của analyzer trước khi nối phía 5 V. CANH/CANL là tín hiệu vi sai, không mặc định cắm vào ngõ logic thường rồi đọc như RXD. Nếu TXD có lưu lượng mà bus không có, kiểm tra transceiver/nguồn/standby theo module; nếu có lưu lượng nhưng lỗi ACK, kiểm tra đầu CAN thứ hai, H/L, 8 MHz/125 kbit/s và hai điện trở cuối bus.
+
+Regression mới liên kết wrapper dự án với **source autowp thật**, mô hình thanh ghi/SPI: tái hiện lỗi cũ, kiểm tra normal+OSM, bitrate, gửi STOP/TX, hủy MOVE, module vắng và trường hợp OSM không ghi được. Đây là test phần mềm, không thay phép đo phần cứng.
+
 | Tín hiệu | ESP32-S3 | Ghi chú |
 |---|---|---|
 | SDA encoder E1…E7 | 20, 21, 47, 48, 45, 0, 35 | Giữ cách đấu đã test; 7 SDA tách biệt |
