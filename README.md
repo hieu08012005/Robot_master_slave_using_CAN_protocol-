@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**Test MCP2515 theo tutorial (19/11/2026):** bộ [MCP2515_Tutorial_Test](firmware/can101/MCP2515_Tutorial_Test/README.md), bản xuất `E:\code_robot6_dof\MCP2515_Tutorial_Test`, có Sender_Test và Receiver_Test. Dùng **500 kbit/s / 8 MHz / normal mode**, ID dữ liệu 0x036/DLC2 và phản hồi ứng dụng 0x037/DLC0, bộ đếm giả lập, Serial 115200. ESP32-S3 gửi/Uno nhận hoặc hai ESP32-S3; decoder cần đặt **500000 bit/s**, khác CAN101 và test cũ 125000. Xem README để đấu chân và phân biệt phản hồi ứng dụng với bit ACK CAN.
+
 **Test CAN độc lập (18/11/2026):** sketch [CAN_Test_101](firmware/can101/CAN_Test_101/README.md), bản xuất `E:\code_robot6_dof\CAN_Test_101`. Chỉ MCP2515 8 MHz/CAN 125 kbit/s, gửi một frame mỗi 100 ms, ID 0x123/124/125 và dữ liệu có bộ đếm; Serial phân biệt lần thử với ACK thực tế. Có thể nạp cùng sketch lên Uno làm node thứ hai (ID 0x321/322/323). Không Wi-Fi/encoder/servo; xem README để đo SPI và CAN đúng chân.
 
 **Chẩn đoán Wi-Fi CAN101 (17/11/2026):** master có log boot/AP/CAN/encoder, khởi tạo Wi-Fi trước ngoại vi và thử lại khi lỗi. Sketch kiểm tra Wi-Fi độc lập ở [firmware/can101/WiFi_Test_101](firmware/can101/WiFi_Test_101/README.md), bản xuất `E:\code_robot6_dof\WiFi_Test_101`. Xem mục “Không thấy Wi-Fi” trong README master.
