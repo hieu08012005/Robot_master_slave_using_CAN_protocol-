@@ -18,8 +18,8 @@ uint32_t anglesAt=0,printAt=0,canRetryAt=0;
 char command[16];uint8_t commandLength=0;bool commandOverflow=false;
 
 void help(){
-    Serial.println("START + Enter: heartbeat, then press local ARM D4 on Uno.");
-    Serial.println("STOP + Enter or !: latch STOP; START and a new local ARM are required to resume.");
+    Serial.println("START + Enter: send heartbeat and HOME; slave starts on valid CAN pose. No ARM button.");
+    Serial.println("STOP + Enter or !: latch STOP; a new START is required to resume.");
     Serial.println("?: show help. Run with code_slave_101, CAN125k/8MHz (not tutorial500k).");
 }
 void emergencyStop(){
@@ -38,7 +38,7 @@ void serialCommands(){
                 if(!strcmp(command,"STOP"))emergencyStop();
                 else if(!strcmp(command,"START")){
                     if(canOK && !canErrors && test_master_start(&master,millis()))
-                        Serial.println("[READY] Heartbeat enabled. Press and release ARM D4 at Uno.");
+                        Serial.println("[READY] Sending heartbeat + HOME; waiting for slave to accept the CAN pose.");
                     else Serial.println("[START DENIED] Need fresh locked slave, PWM OK, CAN OK. Check status below.");
                 }else if(!strcmp(command,"?"))help();
                 else Serial.println("[CMD] Use START / STOP / ?");

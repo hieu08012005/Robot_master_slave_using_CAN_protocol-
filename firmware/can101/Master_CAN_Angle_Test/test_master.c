@@ -21,7 +21,7 @@ bool test_profile_valid(void){
     return true;
 }
 const char *test_mode_name(test_mode_t mode){
-    return mode==TEST_LOCKED?"LOCKED":mode==TEST_WAIT_ARM?"WAIT_ARM":"RUNNING";
+    return mode==TEST_LOCKED?"LOCKED":mode==TEST_STARTING?"STARTING":"RUNNING";
 }
 void test_master_stop(test_master_t *s,test_reason_t reason){
     if(s->mode!=TEST_LOCKED || s->packet_len)s->abort_motion=true;
@@ -44,7 +44,7 @@ bool test_master_status(test_master_t *s,const uint8_t d[8],uint32_t now){
     }
     if(s->slave_error || !s->pwm_ok)test_master_stop(s,TEST_SLAVE_FAULT);
     else if(s->mode==TEST_RUNNING && !s->slave_armed)test_master_stop(s,TEST_SLAVE_LOCKED);
-    else if(s->mode==TEST_WAIT_ARM && s->slave_armed){
+    else if(s->mode==TEST_STARTING && s->slave_armed){
         s->mode=TEST_RUNNING;s->profile_step=0;s->step_at=now;s->move_at=now-TEST_POSE_MS;
         if(!test_profile_pose(0,&s->target))test_master_stop(s,TEST_INTERNAL_FAULT);
     }
@@ -53,9 +53,9 @@ bool test_master_status(test_master_t *s,const uint8_t d[8],uint32_t now){
 bool test_master_start(test_master_t *s,uint32_t now){
     if(s->mode!=TEST_LOCKED || !s->has_status || (uint32_t)(now-s->status_at)>=300U
        || s->slave_armed || !s->pwm_ok || s->slave_error || !test_profile_valid())return false;
-    s->mode=TEST_WAIT_ARM;s->reason=TEST_NO_FAULT;
+    s->mode=TEST_STARTING;s->reason=TEST_NO_FAULT;
     s->packet_len=0;s->packet_offset=0;s->abort_motion=true;
-    s->profile_step=0;s->hb_at=now-TEST_HEARTBEAT_MS;
+    s->profile_step=0;s->hb_at=now-TEST_HEARTBEAT_MS;s->move_at=now-TEST_POSE_MS;
     (void)test_profile_pose(0,&s->target);return true;
 }
 static void tick(test_master_t *s,uint32_t now){
@@ -83,7 +83,7 @@ bool test_master_next(test_master_t *s,uint32_t now,test_frame_t *out){
         out->data[0]=PROTOCOL_VERSION;out->data[1]=(uint8_t)s->token;
         out->data[2]=(uint8_t)(s->token>>8);out->data[3]=s->hb_seq;return true;
     }
-    if(s->mode!=TEST_RUNNING)return false;
+    if(s->mode!=TEST_RUNNING && s->mode!=TEST_STARTING)return false;
     if(!s->packet_len && (uint32_t)(now-s->move_at)>=TEST_POSE_MS){
         s->packet_len=(uint8_t)pose_packet(&s->target,s->packet);
         if(!s->packet_len){test_master_stop(s,TEST_INTERNAL_FAULT);return false;}
@@ -102,7 +102,7 @@ bool test_master_next(test_master_t *s,uint32_t now,test_frame_t *out){
 void test_master_sent(test_master_t *s,const test_frame_t *frame,uint32_t now){
     if(frame->kind==TEST_SEND_STOP)s->stop_at=now;
     else if(frame->kind==TEST_SEND_HEARTBEAT){s->hb_at=now;s->hb_seq++;}
-    else if(frame->kind==TEST_SEND_FRAGMENT && s->mode==TEST_RUNNING && s->packet_len){
+    else if(frame->kind==TEST_SEND_FRAGMENT && s->mode!=TEST_LOCKED && s->packet_len){
         s->fragment_at=now;s->packet_offset+=(uint8_t)(frame->length-4);s->packet_index++;
         if(s->packet_offset>=s->packet_len)s->packet_len=0;
     }

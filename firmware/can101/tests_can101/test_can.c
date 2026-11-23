@@ -75,6 +75,30 @@ static void safety_tests(void){
     s.heartbeat_at=s.move_at=0xfffffff0U;assert(!slave_watchdog(&s,20));
     assert(slave_watchdog(&s,600));
 }
+static void auto_can_tests(void){
+    slave_state_t s;slave_init(&s,42);
+    pose_t p={{10,10,10,10,10,10,10,5},20},bad=p;
+    assert(!slave_accept_pose(&s,&p,true,0) && !s.armed); // MOVE alone is insufficient.
+    assert(!slave_heartbeat(&s,41,1,0));
+    assert(slave_heartbeat(&s,42,1,0) && !s.armed); // HB alone never starts motion.
+    bad.angle[2]=0;
+    assert(!slave_accept_pose(&s,&bad,true,0) && !s.armed);
+    assert(!slave_accept_pose(&s,&p,false,0) && !s.armed); // PWM/CAN/optional STOP guard.
+    assert(!slave_accept_pose(&s,&p,true,301) && !s.armed); // Fresh heartbeat required.
+    assert(slave_heartbeat(&s,42,2,302));
+    assert(slave_accept_pose(&s,&p,true,302) && s.armed);
+    assert(s.target.angle[0]==10 && s.move_at==302);
+    (void)slave_step(&s,322);assert(s.current[0]==1);
+    assert(slave_lock(&s,LOCK_STOP) && s.token==43);
+    assert(!slave_accept_pose(&s,&p,true,323) && !s.armed);
+    assert(!slave_heartbeat(&s,42,3,323));
+    assert(slave_heartbeat(&s,43,0,324) && !s.armed);
+    bad=p;bad.angle[1]=31;bad.angle[2]=31;
+    assert(!slave_accept_pose(&s,&bad,true,324) && !s.armed);
+    assert(slave_accept_pose(&s,&p,true,325) && s.armed); // Current-session valid pose resumes.
+    assert(slave_watchdog(&s,826) && !s.armed);
+    assert(!slave_accept_pose(&s,&p,true,827));
+}
 static void calibration_tests(void){
     master_control_t m;master_init(&m);as5600_sample_t s[7]={{0}};
     for(unsigned i=0;i<7;i++)s[i].raw=4090;
@@ -86,4 +110,4 @@ static void calibration_tests(void){
     s[6].result=AS5600_OK;master_sample(&m,s,1040);assert(m.mode==MASTER_FAULT);
     assert(master_rearm(&m,s,1040));assert(m.zero[6]==4090);
 }
-int main(void){protocol_tests();safety_tests();calibration_tests();puts("PASS: CAN fragmentation/CRC/replay/loss/order, strict MOVE, calibration, stop latch, local arm, watchdog, nonblocking motion");}
+int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();puts("PASS: CAN fragmentation/CRC/replay/loss/order, strict MOVE, calibration, STOP/watchdog, validated-pose auto-start, nonblocking motion");}

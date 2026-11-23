@@ -26,10 +26,10 @@ std::atomic<int> prepareResult(0);
 std::atomic<bool> apReady(false);
 portMUX_TYPE snapshotMux=portMUX_INITIALIZER_UNLOCKED;
 struct Snapshot {
-    uint32_t sampledAt,statusAt,anglesAt;bool hasStatus,hasAngles,stop,armed,calibrated;
+    uint32_t sampledAt,statusAt,anglesAt;bool hasStatus,hasAngles,stop,armed,calibrated,slaveReady;
     uint8_t mode,zeroCount,canError,reason,valid[7];uint16_t raw[7];int target[8],slave[8];char command[TEXT_CAP];
 } snapshot;
-bool canOK=false,sensorsOK=false,stopLatched=true,hasStatus=false,slaveArmed=false;
+bool canOK=false,sensorsOK=false,stopLatched=true,hasStatus=false,slaveArmed=false,slaveReady=false;
 uint16_t token=0;uint8_t reason=0,canError=0,hbSeq=0,moveSeq=0;
 uint32_t bootAt=0,sampleAt=0,statusAt=0,hbAt=0,stopAt=0,moveAt=0,fragmentAt=0,snapshotAt=0,anglesAt=0;
 uint8_t packet[WIRE_CAP],packetLen=0,packetOffset=0,packetIndex=0;
@@ -44,7 +44,7 @@ void latchStop(){
 void publish(uint32_t now){
     Snapshot s={};s.sampledAt=control.last_sample;s.statusAt=statusAt;s.anglesAt=anglesAt;
     s.hasStatus=hasStatus;s.hasAngles=hasAngles;s.stop=stopLatched;s.armed=slaveArmed;
-    s.calibrated=control.count==ZERO_SAMPLES;s.mode=(uint8_t)control.mode;
+    s.calibrated=control.count==ZERO_SAMPLES;s.mode=(uint8_t)control.mode;s.slaveReady=slaveReady;
     s.zeroCount=(uint8_t)control.count;s.canError=canError;s.reason=reason;
     for(unsigned i=0;i<7;i++){s.valid[i]=(uint8_t)samples[i].result;s.raw[i]=samples[i].raw;}
     for(unsigned i=0;i<8;i++){s.target[i]=control.pose[i];s.slave[i]=slaveAngles[i];}
@@ -75,7 +75,7 @@ void networkTask(void*){
         http.handleClient();websocket.loop();uint32_t now=millis();
         int result=prepareResult.exchange(0);
         if(result)websocket.broadcastTXT(result==1?
-          "{\"type\":\"action\",\"message\":\"Master sẵn sàng. Nhấn ARM D4 tại slave để chạy.\"}":
+          "{\"type\":\"action\",\"message\":\"Master đang gửi góc. Slave tự chạy khi nhận đủ lệnh CAN hợp lệ, không cần nút ARM.\"}":
           "{\"type\":\"action\",\"message\":\"Chưa cho phép: kiểm tra zero, cảm biến và CAN.\"}");
         if((uint32_t)(now-last)>=200){
             last=now;Snapshot s;
@@ -88,6 +88,7 @@ void networkTask(void*){
             json+=",\"anglesFresh\":";json+=(s.hasAngles&&(uint32_t)(now-s.anglesAt)<500)?"true":"false";
             json+=",\"sensorFresh\":";json+=(s.sampledAt && (uint32_t)(now-s.sampledAt)<=100)?"true":"false";
             json+=",\"armed\":";json+=s.armed?"true":"false";
+            json+=",\"slaveReady\":";json+=s.slaveReady?"true":"false";
             json+=",\"calibrated\":";json+=s.calibrated?"true":"false";
             json+=",\"reason\":";json+=s.reason;json+=",\"zeroCount\":";json+=s.zeroCount;
             json+=",\"canError\":";json+=s.canError;
@@ -125,7 +126,7 @@ void setup(){
     Serial.printf("[ENC] init=%s\r\n",sensorsOK?"OK":"FAILED");
     if(!canOK || !sensorsOK)latchStop();
     Serial.println("MASTER101: CAN 125k / MCP8MHz. WiFi Robot6DOF-101, pass robot101can, http://192.168.4.1");
-    Serial.println("Giu HOME 3s + 50 mau. Slave can nhan ARM tai D4. STOP web khong tu rearm slave.");
+    Serial.println("Giu HOME 3s + 50 mau. Bam PREPARE tren web; slave tu chay khi nhan MOVE hop le, khong can ARM.");
 }
 void loop(){
     uint32_t now=millis();
@@ -154,6 +155,8 @@ void loop(){
             if(changed || (slaveArmed && !f.data[3])){latchStop();hasAngles=false;anglesPending=false;}
             if(!hasStatus || changed){token=incoming;packetLen=0;moveSeq=0;hbSeq=0;}
             hasStatus=true;statusAt=now;slaveArmed=f.data[3]!=0;reason=f.data[4];
+            slaveReady=f.data[7]==1 && f.data[6]==0;
+            if(!slaveReady)latchStop();
         }else if((f.can_id==CAN_ANGLES_A || f.can_id==CAN_ANGLES_B) && f.can_dlc==8
                  && hasStatus && ((uint16_t)f.data[6]|((uint16_t)f.data[7]<<8))==token){
             if(f.can_id==CAN_ANGLES_A && f.data[1]==0){anglesSeq=f.data[0];anglesPending=true;for(unsigned i=0;i<4;i++)pendingAngles[i]=(int8_t)f.data[2+i];}
@@ -165,7 +168,7 @@ void loop(){
     }
     if(webPrepare.exchange(false)){
         prepareResult.store(2);
-        if(canOK && !canError && hasStatus && (uint32_t)(now-statusAt)<300 && allHealthy()
+        if(canOK && !canError && hasStatus && slaveReady && !slaveArmed && (uint32_t)(now-statusAt)<300 && allHealthy()
             && control.count==ZERO_SAMPLES && (uint32_t)(now-control.last_sample)<100){
             if(control.mode==MASTER_RUN || master_rearm(&control,samples,now)){stopLatched=false;packetLen=0;prepareResult.store(1);}
         }
@@ -175,7 +178,7 @@ void loop(){
         if(canOK && (uint32_t)(now-stopAt)>=50){uint8_t d[2]={0xE5,0x7A};if(canbus.send(CAN_STOP,d,2,true))stopAt=now;}
     }else if(canOK && hasStatus && control.mode==MASTER_RUN && (uint32_t)(now-statusAt)<500){
         if((uint32_t)(now-hbAt)>=100){uint8_t d[4]={PROTOCOL_VERSION,(uint8_t)token,(uint8_t)(token>>8),hbSeq};if(canbus.send(CAN_HEARTBEAT,d,4)){hbAt=now;hbSeq++;}}
-        else if(slaveArmed){
+        else{
             if(!packetLen && (uint32_t)(now-moveAt)>=100){
                 pose_t p;for(unsigned i=0;i<8;i++)p.angle[i]=control.pose[i];p.delay_ms=STEP_DELAY_MS;
                 packetLen=(uint8_t)pose_packet(&p,packet);packetOffset=0;packetIndex=0;moveSeq++;moveAt=now;
@@ -190,7 +193,6 @@ void loop(){
             }
         }
     }
-    if(!slaveArmed)packetLen=0;
     if((uint32_t)(now-snapshotAt)>=100)publish(now);
     delay(1);
 }

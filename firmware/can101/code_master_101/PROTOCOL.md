@@ -19,9 +19,9 @@ Fragment index ở bit0…6, bắt đầu 0; bit7=1 đánh dấu gói cuối. G�
 
 Parser yêu cầu đúng `MOVE`, 9 số nguyên, dấu cách đúng vị trí, LF cuối duy nhất; stepDelay 5…40, đủ giới hạn góc, J2=J1. Không dùng `String`/malloc trên Uno và không dùng `sscanf` không kiểm tra kết quả như code tham chiếu.
 
-Token uint16 do Uno quản lý: tăng và lưu EEPROM địa chỉ **0–1** lúc boot và mỗi chuyển từ armed sang locked. Khi token đổi, heartbeat và MOVE phiên cũ không hợp lệ. Bộ ghép bị xóa khi stop và khi nhấn ARM. EEPROM chỉ ghi khi chuyển trạng thái/boot, không ghi mỗi vòng. Cần dành riêng 2 byte này; token quay vòng sau 65536 lần, đây không phải số phiên bảo mật.
+Token uint16 do Uno quản lý: tăng và lưu EEPROM địa chỉ **0–1** lúc boot và mỗi chuyển từ armed sang locked. Khi token đổi, heartbeat và MOVE phiên cũ không hợp lệ. Bộ ghép bị xóa khi STOP; tự mở khóa bằng MOVE giữ trạng thái sequence để tránh nhận lại packet cũ. EEPROM chỉ ghi khi chuyển trạng thái/boot, không ghi mỗi vòng. Cần dành riêng 2 byte này; token quay vòng sau 65536 lần, đây không phải số phiên bảo mật.
 
-Heartbeat có sequence riêng và chỉ refresh khi token đúng, sequence mới. Sau stop, heartbeat có thể chứng minh master đã sẵn sàng nhưng không mở khóa. ARM chỉ là nút cục bộ D4, bắt buộc heartbeat mới trong 300 ms, mạch NC STOP đóng, CAN/PWM tốt. Sau ARM cho tối đa 500 ms để nhận MOVE hoàn chỉnh; heartbeat một mình không giữ robot được phép chạy.
+Heartbeat có sequence riêng, chỉ refresh khi token đúng và sequence mới. Bản 23/11/2026 không cần ARM D4: slave tự bật PWM khi nhận MOVE đầy đủ/đúng CRC/sequence/token/giới hạn, heartbeat mới trong 300 ms và CAN/PWM tốt. Master phải gửi MOVE cả khi armed=0 để bắt đầu; master cũ cần cập nhật. Heartbeat đơn lẻ không mở khóa. STOP D3 mặc định tắt (USE_PHYSICAL_STOP=0), có thể bật tùy chọn NC. Sau STOP/lỗi, master giữ latch tới START/PREPARE mới; slave cần MOVE hợp lệ phiên hiện tại để chạy lại. Watchdog kiểm tra cả heartbeat và MOVE mới trong 500 ms.
 
 Reason: 0=armed, 1=boot, 2=STOP, 3=timeout, 4=CAN/protocol error, 5=sensor (dự phòng; master hiện phát STOP chung), 6=PWM fault. STOP không thay đổi chuỗi MOVE; nó là CAN control ID riêng.
 

@@ -17,7 +17,7 @@ const html=header.split('R"WEB(')[1].split(')WEB"')[0];
  await page.route('http://robot.test/',route=>route.fulfill({contentType:'text/html',body:html}));
  await page.goto('http://robot.test/');
  const data={type:'state',mode:'RUN',sensorState:1,masterStop:true,slaveFresh:true,anglesFresh:true,sensorFresh:true,
-   armed:false,calibrated:true,reason:1,zeroCount:50,canError:0,raw:[0,100,200,300,400,500,600],valid:[0,0,0,0,0,0,0],
+   armed:false,slaveReady:true,calibrated:true,reason:1,zeroCount:50,canError:0,raw:[0,100,200,300,400,500,600],valid:[0,0,0,0,0,0,0],
    target:[0,10,10,20,30,40,50,60],slave:[0,5,5,10,15,20,25,30],command:'MOVE 0 10 10 20 30 40 50 60 10'};
  const inject=async d=>page.evaluate(x=>window.fakeSocket.onmessage({data:JSON.stringify(x)}),d);
  await inject(data);
@@ -27,9 +27,11 @@ const html=header.split('R"WEB(')[1].split(')WEB"')[0];
  await page.locator('#ready').click();assert.deepEqual(await page.evaluate(()=>window.sent),['PREPARE']);
  await page.locator('#stop').click();assert.deepEqual(await page.evaluate(()=>window.sent),['PREPARE','STOP']);
  await inject({...data,masterStop:true,armed:true});assert((await page.locator('#action').textContent()).includes('chờ'));
+ assert(await page.locator('#ready').isDisabled());
  await inject({...data,masterStop:true,armed:false});assert((await page.locator('#action').textContent()).includes('đã báo KHÓA'));
  await inject({...data,slaveFresh:false,anglesFresh:false});assert.equal(await page.locator('#slave0').textContent(),'—');
  assert(await page.locator('#ready').isDisabled());
+ await inject({...data,slaveReady:false});assert(await page.locator('#ready').isDisabled());
  await inject({...data,valid:[0,0,0,0,0,0,3]});assert(await page.locator('#ready').isDisabled());
  assert.equal(await page.locator('#mag6').textContent(),'MAG_WEAK');
  assert.equal(await page.locator('#goal0').textContent(),'—');

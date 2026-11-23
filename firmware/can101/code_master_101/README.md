@@ -32,7 +32,7 @@ Nên dùng board package **esp32 2.0.17** đã build kiểm tra. Log người d�
 
 Sau RESET phải có `[BOOT] MASTER101 setup entered` và `[CAN] init=OK` trên master; Uno cũng in `[CAN] init=OK`. Nếu chỉ có `Project name: tinyuf2` / `Loaded app ... 0x410000` như log đã gửi, log đó đang chạy TinyUF2, chưa chứng minh firmware robot chạy. Kiểm tra đúng board thực tế, sketch, cổng nạp và kết quả upload trước khi đo ngoại vi; không tự đổi/ghi đè bootloader khi chưa xác định board.
 
-Master khi đang khóa vẫn **yêu cầu gửi STOP ID 0x080, data E5 7A mỗi 50 ms**, miễn CAN khởi tạo tốt và vòng lặp chạy. Không cần zero/ARM để có lưu lượng này. Uno yêu cầu gửi status ID 0x300 mỗi 100 ms, kèm telemetry. Lệnh MOVE chỉ có sau zero + PREPARE + ARM. Việc API chấp nhận gửi không xác nhận slave đã nhận; cần node CAN hoạt động để ACK, nguồn/termination/tốc độ đúng và không bus-off.
+Master khi đang khóa vẫn **yêu cầu gửi STOP ID 0x080, data E5 7A mỗi 50 ms**, miễn CAN khởi tạo tốt và vòng lặp chạy. Không cần cho phép chuyển động để có lưu lượng này. Uno yêu cầu gửi status ID 0x300 mỗi 100 ms, kèm telemetry. Lệnh MOVE có sau zero + PREPARE; slave tự bật PWM khi nhận đủ MOVE hợp lệ và heartbeat mới. Việc API chấp nhận gửi không xác nhận slave đã nhận; cần node CAN hoạt động để ACK, nguồn/termination/tốc độ đúng và không bus-off.
 
 Đo theo thứ tự, GND logic analyzer nối GND mạch, lấy mẫu 10–24 MHz nếu máy hỗ trợ, bắt đầu capture **trước khi RESET**:
 
@@ -72,8 +72,8 @@ GPIO35 có thể bị bộ nhớ Octal chiếm trên một số ESP32-S3; chỉ 
 | MCP2515 VCC/GND | 5 V/GND | Uno và module cùng logic 5 V |
 | PCA9685 SDA/SCL | A4/A5 | Địa chỉ 0x40, I²C 400 kHz |
 | PCA9685 OE | D5 | **Thêm pull-up 10 kΩ từ OE lên 5 V**, kiểm tra/loại bỏ pull-down mạnh trên module nếu có |
-| Nút dừng tại robot | D3 → tiếp điểm NC → GND | Bình thường kín; nhấn/mất dây → HIGH → khóa |
-| Nút ARM tại robot | D4 → nút nhấn NO → GND | Nhấn mới để cho phép, chống dội 40 ms |
+| STOP nối dây tùy chọn | D3 → tiếp điểm NC → GND | Mặc định không dùng; chỉ cần đóng khi USE_PHYSICAL_STOP=1 |
+| D4 | Không dùng | Không cần nút ARM ở bản mới |
 
 OE HIGH tắt xung PCA9685 khi khởi động/reset hoặc lỗi PWM. Pull-up ngoài đảm bảo OE không trôi LOW khi Uno reset. Đầu ra servo dùng CH0…CH7 giống code gốc. D0/D1 chỉ dành Serial Monitor 115200, không nhận lệnh chuyển động ở bản CAN này.
 
@@ -93,11 +93,11 @@ Cài bằng Library Manager. Không cần thư viện AS5600 riêng. Master ch�
 ## 4. Lấy HOME và bắt đầu
 
 1. Lắp master và slave ở tư thế thẳng tương ứng HOME cơ khí. Nguồn, chiều servo và giới hạn cơ khí phải phù hợp code gốc.
-2. Bật slave: nạp các giá trị HOME vào PCA9685 nhưng **giữ OE HIGH và khóa chuyển động cho tới khi nhấn ARM**. Điều này tránh reset Uno tự phát lệnh HOME khi hệ đang ở tư thế khác.
+2. Bật slave: nạp các giá trị HOME vào PCA9685 nhưng **giữ OE HIGH và khóa chuyển động tới MOVE hợp lệ kèm heartbeat mới**. Điều này tránh reset Uno tự phát lệnh HOME khi hệ đang ở tư thế khác.
 3. Bật master, giữ cả 7 khớp đứng yên. Chờ 3 giây, sau đó 50 mẫu liên tục (~1 giây) báo `OK`, biến động mỗi kênh không quá ±8 raw tick quanh mẫu đầu. Mẫu lỗi/di chuyển làm lấy mốc lại. Zero chỉ lưu RAM.
 4. Kết nối Wi-Fi **Robot6DOF-101**, mật khẩu mặc định **robot101can**; mở **http://192.168.4.1**. Trình duyệt dùng WebSocket cổng 81, không cần Internet. Có thể đổi tên/mật khẩu trong `network_config.h`; đây là AP cục bộ, không mở cổng ra Internet.
-5. Khi 7 cảm biến tốt, zero đủ 50/50 và CAN có slave, bấm **Cho phép master gửi lại**. Master bắt đầu heartbeat, vẫn chưa mở khóa slave.
-6. Đóng mạch nút dừng NC, nhấn rồi thả **ARM D4 tại Uno**. Slave bắt đầu giữ HOME và nhận mục tiêu từ master. Giữ master ở HOME trong bước này; thử chuyển động nhỏ từng trục trước.
+5. Khi 7 cảm biến tốt, zero đủ 50/50 và CAN có slave, bấm **Cho phép master gửi lại**. Master bắt đầu gửi heartbeat + MOVE; slave tự bật PWM khi lệnh hợp lệ, không cần nút.
+6. Slave tự chạy sau lệnh CAN đầy đủ, đúng CRC/session/giới hạn và heartbeat mới. Không cần nút D3/D4 mặc định; nếu USE_PHYSICAL_STOP=1 thì NC D3 phải đóng. Giữ master ở HOME khi bắt đầu và thử nhỏ từng trục trước.
 
 Đây là lấy mốc tương đối: tư thế encoder khởi động = robotAngle 0. Không tự xác định chiều quay hoặc tỉ số truyền; `ENCODER_DIRECTIONS` và `ENCODER_GAINS` mặc định +1 và 1:1, phải đối chiếu cơ khí. E1…E7 ánh xạ J0, J1/J2, J3, J4, J5, J6, J7. Sai chiều thì đổi +1↔−1 cho đúng encoder và lấy HOME lại. Chênh lệch được tính trong [-180°,180°); nếu trục encoder quay nhiều vòng cần thiết kế theo dõi vòng trước khi dùng.
 
@@ -133,9 +133,9 @@ Web hiện raw/góc tuyệt đối và trạng thái 7 encoder, góc mục tiêu
 ## 6. Dừng và khôi phục
 
 - Bấm **DỪNG KHẨN CẤP** trên web: master khóa gửi MOVE, hủy phần chưa gửi, phát STOP ưu tiên CAN. Slave hủy mục tiêu chờ và **giữ góc PWM cuối đã phát**. UI phân biệt “đã yêu cầu” và “slave báo khóa”.
-- Nút NC D3 ở Uno: nhấn hoặc đứt dây làm khóa ngay ở vòng xử lý slave.
+- STOP D3 là tùy chọn: USE_PHYSICAL_STOP=0 mặc định không cần nút; khi =1, nhấn hoặc đứt dây NC sẽ khóa.
 - Một encoder lỗi/từ trường yếu/mạnh, CAN lỗi/overflow, master quá hạn mẫu hoặc mất slave: master khóa. Slave độc lập khóa nếu quá **500 ms thiếu heartbeat mới hoặc thiếu MOVE hoàn chỉnh mới**. Heartbeat/pose lặp số thứ tự không gia hạn độ mới.
-- STOP/watchdog không được heartbeat tự xóa. Khắc phục lỗi, giữ master ổn định, bấm cho phép master trên web, sau đó **nhấn mới ARM D4 trên slave**. Không mở khóa từ xa cho slave và không phát lại chuỗi trước khi khóa.
+- STOP/watchdog không được heartbeat tự xóa. Khắc phục lỗi, giữ master ổn định, bấm cho phép master trên web, slave tự chạy khi nhận heartbeat và MOVE hợp lệ mới. Không cần ARM, không phát lại chuỗi cũ; heartbeat đơn lẻ không mở khóa.
 - Khi lỗi I²C/PWM, Uno đưa OE HIGH, khóa vĩnh viễn cho phiên đó; kiểm tra phần cứng rồi khởi động lại từ HOME.
 - Uno có watchdog MCU 1 giây (cần bootloader Uno Optiboot phù hợp), OE pull-up ngoài tắt xung trong reset. Reset một board giữa phiên: đặt lại cả hai về HOME, bật lại theo quy trình; master không thể biết góc vật lý của slave sau reset.
 

@@ -20,6 +20,12 @@ bool slave_pose(slave_state_t *s,const pose_t *p,uint32_t now){
     if(!s->armed || !pose_valid(p))return false;
     s->target=*p;s->move_at=now;return true;
 }
+bool slave_accept_pose(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now){
+    if(!hardware_ok || !pose_valid(p) || !s->heartbeat_seen
+       || (uint32_t)(now-s->heartbeat_at)>300U)return false;
+    if(!s->armed && !slave_arm(s,true,now))return false;
+    return slave_pose(s,p,now);
+}
 bool slave_watchdog(slave_state_t *s,uint32_t now){
     if(s->armed && ((uint32_t)(now-s->heartbeat_at)>CONTROL_TIMEOUT_MS || (uint32_t)(now-s->move_at)>CONTROL_TIMEOUT_MS))return slave_lock(s,LOCK_TIMEOUT);
     return false;

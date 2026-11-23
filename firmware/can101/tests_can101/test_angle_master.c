@@ -35,13 +35,13 @@ static void send_frame(rig_t *r,const test_frame_t *f,uint32_t now){
         r->hbs++;
     }else{
         assert(f->kind==TEST_SEND_FRAGMENT && f->id==CAN_MOVE);
-        assert(r->slave.armed && r->master.mode==TEST_RUNNING);
+        assert(r->master.mode==TEST_RUNNING || r->master.mode==TEST_STARTING);
         if(!r->drop_move){
             pose_t p;
             int result=assembly_feed(&r->assembly,f->data,f->length,r->slave.token,now,&p);
             assert(result>=0);
             if(result==1){
-                assert(slave_pose(&r->slave,&p,now));r->poses++;r->accepted=r->assembly.sequence;
+                assert(slave_accept_pose(&r->slave,&p,true,now));r->poses++;r->accepted=r->assembly.sequence;
                 assert(pose_valid(&p));
                 assert(p.angle[1]==p.angle[2]);
             }
@@ -88,8 +88,7 @@ static void full_cycle(uint32_t base){
     assert(r.master.mode==TEST_LOCKED && !r.slave.armed && r.poses==0);
     status(&r,base+1000);assert(test_master_start(&r.master,base+1000));
     for(uint32_t t=1000;t<1200;t++)tick(&r,base+t);
-    assert(r.master.mode==TEST_WAIT_ARM && r.poses==0);
-    assert(slave_arm(&r.slave,true,base+1200));status(&r,base+1200);
+    assert(r.master.mode==TEST_RUNNING && r.slave.armed && r.poses>0);
     bool visited[TEST_PROFILE_STEPS]={false};
     for(uint32_t t=1200;t<1200+TEST_HOLD_MS*(TEST_PROFILE_STEPS+1U);t++){
         tick(&r,base+t);
@@ -110,18 +109,17 @@ static void full_cycle(uint32_t base){
     for(uint32_t t=0;t<700;t++)tick(&r,now+t);
     assert(r.master.mode==TEST_LOCKED && !r.slave.armed && r.poses==poses);
     assert(!memcmp(held,r.slave.current,sizeof(held)));
-    // Fresh status alone never resumes. New START only enables heartbeat.
+    // Fresh status alone never resumes. New START sends HB plus a new valid MOVE.
     status(&r,now+700);assert(test_master_start(&r.master,now+700));
     for(uint32_t t=700;t<950;t++)tick(&r,now+t);
-    assert(r.master.mode==TEST_WAIT_ARM && !r.slave.armed && r.poses==poses);
-    assert(slave_arm(&r.slave,true,now+950));status(&r,now+950);
+    assert(r.master.mode==TEST_RUNNING && r.slave.armed && r.poses>poses);
     for(uint32_t t=950;t<1200;t++)tick(&r,now+t);
     assert(r.poses>poses && r.master.mode==TEST_RUNNING);
 }
 static void start_running(rig_t *r){
     init(r,0);assert(test_master_start(&r->master,0));
     for(uint32_t t=0;t<100;t++)tick(r,t);
-    assert(slave_arm(&r->slave,true,100));status(r,100);
+    assert(r->slave.armed);status(r,100);
     for(uint32_t t=100;t<300;t++)tick(r,t);
     assert(r->master.mode==TEST_RUNNING && r->poses>0);
 }
@@ -164,5 +162,5 @@ static void faults(void){
 }
 int main(void){
     limits_and_profile();full_cycle(0);full_cycle(UINT32_MAX-2000U);faults();
-    puts("PASS: angle-test master -> real slave protocol/CRC/session/watchdog/interpolation; all axes +/- within original limits; STOP/rearm, busy TX, sequence/millis wrap");
+    puts("PASS: no-button angle master -> real slave CAN auto-start; all axes +/- within original limits; CRC/session/watchdog/interpolation, STOP/START, busy TX, sequence/millis wrap");
 }

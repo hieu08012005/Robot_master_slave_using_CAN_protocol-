@@ -8,8 +8,8 @@ const char WEB_PAGE[] PROGMEM=R"WEB(<!doctype html>
 </style>
 <header><div><small>MASTER ESP32-S3 / SLAVE UNO</small><h1>Robot 6DOF · CAN</h1></div><span id="link">Chưa kết nối</span></header>
 <div class="card"><button id="stop" disabled>DỪNG KHẨN CẤP</button><p id="action" role="status" aria-live="polite">Đang kết nối WebSocket…</p>
-<small>Dừng nhận mục tiêu mới và giữ góc PWM cuối trên slave. Nút web phụ thuộc Wi-Fi/CAN; nút dừng nối dây tại robot vẫn cần thiết.</small>
-<br><button id="ready" disabled>Cho phép master gửi lại</button><p>Sau dừng: khắc phục lỗi, cho phép master, rồi nhấn nút ARM D4 tại slave. Web không tự mở khóa slave.</p></div>
+<small>Dừng nhận mục tiêu mới và giữ góc PWM cuối trên slave. Nút web phụ thuộc Wi-Fi/CAN và không cắt nguồn servo.</small>
+<br><button id="ready" disabled>Cho phép master gửi lại</button><p>Sau dừng: khắc phục lỗi rồi bấm cho phép master. Slave tự chạy khi nhận đủ lệnh góc CAN hợp lệ; không cần nút ARM.</p></div>
 <div class="card"><div id="summary">Chưa có dữ liệu</div><p id="state"></p><div id="frame"></div></div>
 <div class="card scroll"><table><thead><tr><th>Encoder</th><th>Raw / góc tuyệt đối</th><th>Nam châm</th><th>Khớp</th><th>Mục tiêu master</th><th>PWM slave*</th></tr></thead><tbody id="rows"></tbody></table>
 <p>* Góc lệnh PWM do Uno báo về, không phải góc đo thực của slave. Dấu — nghĩa là chưa có dữ liệu mới.</p></div>
@@ -18,7 +18,7 @@ let ws,last=0,lastData=null,requestedStop=false;const $=id=>document.getElementB
 const names=['OK','I2C_ERR','NO_MAG','MAG_WEAK','MAG_STRONG'];
 for(let i=0;i<7;i++)$('rows').insertAdjacentHTML('beforeend',`<tr><td>E${i+1}</td><td id="raw${i}">—</td><td id="mag${i}">—</td><td>${i===1?'J1 / J2':'J'+joints[i]}</td><td id="goal${i}">—</td><td id="slave${i}">—</td></tr>`);
 function stale(){ $('link').textContent='MẤT KẾT NỐI / DỮ LIỆU CŨ';$('link').style.background='#872b35';$('ready').disabled=true;$('stop').disabled=!ws||ws.readyState!==1;$('state').textContent='Không xác nhận được trạng thái hiện tại của slave.';if(requestedStop)$('action').textContent='Mất liên lạc: chưa xác nhận trạng thái dừng hiện tại.';for(let i=0;i<7;i++){ $('goal'+i).textContent='—';$('slave'+i).textContent='—';$('raw'+i).textContent='—';$('mag'+i).textContent='—';}}
-function render(d){last=Date.now();lastData=d;$('link').textContent='WebSocket đang cập nhật';$('link').style.background='#246745';$('stop').disabled=false;$('ready').disabled=!d.masterStop||!d.calibrated||!d.sensorFresh||!d.slaveFresh||!d.valid.every(x=>x===0);
+function render(d){last=Date.now();lastData=d;$('link').textContent='WebSocket đang cập nhật';$('link').style.background='#246745';$('stop').disabled=false;$('ready').disabled=!d.masterStop||d.armed||!d.calibrated||!d.sensorFresh||!d.slaveFresh||!d.slaveReady||!d.valid.every(x=>x===0);
 $('summary').textContent=`Master: ${d.mode} · CAN slave: ${d.slaveFresh?'đang liên lạc':'mất / chưa có'} · lỗi CAN: ${d.canError}`;
 $('state').textContent=`Slave: ${d.slaveFresh?(d.armed?'ĐÃ CHO PHÉP':'ĐANG KHÓA'):'KHÔNG XÁC NHẬN'} · mã lý do ${d.reason} · zero ${d.zeroCount}/50`;
 $('frame').textContent='Lệnh master gần nhất: '+d.command;

@@ -1,5 +1,15 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## Tự chạy từ CAN, bỏ nút và tăng biên độ — 23/11/2026
+
+- Theo yêu cầu mới: slave không cần nút ARM; STOP D3 mặc định không bắt buộc (`USE_PHYSICAL_STOP=0`), có thể bật tùy chọn NC. Cần MOVE ghép đủ/CRC/token/sequence/giới hạn đúng, heartbeat mới và CAN/PWM tốt để tự bật PWM. Heartbeat đơn lẻ không mở khóa. HOME và giới hạn servo gốc không đổi.
+- Cập nhật cả master test và master encoder/web: gửi MOVE ngay trong giai đoạn bắt đầu, không chờ armed=1 để tránh chờ nhau. Sau STOP/lỗi, master vẫn khóa tới START/PREPARE mới. Web kiểm tra thêm PWM/CAN slave sẵn sàng và slave đã khóa trước khi cho phép lại.
+- Profile test nâng từ tay ±5°/kẹp ±3° lên **tay ±10°/kẹp ±5°**, HOME xen kẽ, giữ 3 giây/tư thế, 10 Hz, stepDelay20, J2=J1. Tất cả giá trị đối chiếu giới hạn robotAngle và servo/PWM gốc.
+- `run_tests.py`, `run_angle_master_tests.py`: PASS. Bao gồm không chạy với HB đơn lẻ/MOVE thiếu/HB cũ/giới hạn sai/hardware lỗi; valid MOVE tự chạy; STOP và session cũ bị loại; watchdog, hai chu kỳ profile, sequence/millis wrap.
+- `web_smoke.cjs`: PASS desktop/mobile, không tràn ngang/lỗi JS, PREPARE bị chặn khi slave PWM/CAN chưa sẵn sàng hoặc còn armed, STOP request/confirmation và stale. Đã xem ảnh desktop/mobile; cần đặt TEMP/TMP vào `.build/tmp` khi Chrome không khởi chạy bằng thư mục tạm mặc định.
+- Build Arduino CLI bằng cấu hình IDE thực tế, esp32 2.0.17 / AVR 1.8.6 / autowp1.3.1: **Uno 12434 byte flash / 703 byte RAM; master test 281537 / 19072; master encoder/web 764937 / 47016**: PASS.
+- Chưa nạp/đo CAN vật lý hoặc chạy servo thật trong phiên này. Không thay PyQt5/EXE Windows nên không cần frozen EXE smoke. Các mô tả ARM ở các mục ngày cũ bên dưới ghi nhận lịch sử trước yêu cầu thay đổi, không phải hướng dẫn vận hành bản mới.
+
 ## Sửa khởi tạo CAN one-shot — 18/11/2026
 
 - Tái hiện lỗi **autowp-mcp2515 1.3.1**: `setNormalOneShotMode()` so sánh CANSTAT.OPMOD đã mask 0xE0 với OSM=0x08, trả FAIL dù chip đã vào normal/OSM. Bản cũ vì vậy gán canOK=false, bỏ qua gửi và polling sau setup. Các host test trước chưa liên kết driver MCP2515 nên chưa phát hiện lỗi này.

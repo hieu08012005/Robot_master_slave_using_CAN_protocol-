@@ -5,24 +5,29 @@
 #include <Adafruit_PWMServoDriver.h>
 #include "can_io.h"
 #include "slave_state.h"
+#include "slave_config.h"
 
 #define CAN_CS 10
-#define STOP_PIN 3  // Normally closed contact to GND; HIGH = STOP/broken wire.
-#define ARM_PIN 4   // Momentary normally open button to GND.
-#define PWM_OE 5    // HIGH disables pulses on a hardware/PWM failure.
 RobotCAN canbus(CAN_CS);
 Adafruit_PWMServoDriver pwm(0x40);
 slave_state_t state;
 assembly_t assembly;
 bool canOK=false,pwmOK=false;
-uint32_t statusAt=0,telemetryAt=0,buttonAt=0;
+uint32_t statusAt=0,telemetryAt=0;
 uint8_t telemetryPhase=0,telemetrySequence=0,lastMoveSequence=0;
 int16_t telemetryPose[8];
-bool buttonRaw=false,buttonStable=false;
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
 const int16_t minimum[8]={3,60,40,40,9,5,8,8};
 const int16_t maximum[8]={200,130,130,150,173,160,171,171};
+
+bool stopContactOK(){
+#if USE_PHYSICAL_STOP
+    return digitalRead(STOP_PIN)==LOW;
+#else
+    return true;
+#endif
+}
 
 bool writeJoint(uint8_t i){
     int angle=constrain(zeroAngle[i]+direction[i]*state.current[i],minimum[i],maximum[i]);
@@ -39,7 +44,9 @@ void stopRobot(uint8_t why){
 void setup(){
     MCUSR=0;wdt_disable();
     digitalWrite(PWM_OE,HIGH);pinMode(PWM_OE,OUTPUT);
-    pinMode(STOP_PIN,INPUT_PULLUP);pinMode(ARM_PIN,INPUT_PULLUP);
+#if USE_PHYSICAL_STOP
+    pinMode(STOP_PIN,INPUT_PULLUP);
+#endif
     Serial.begin(115200);
     uint16_t token;EEPROM.get(0,token);token++;EEPROM.put(0,token);
     slave_init(&state,token);assembly_reset(&assembly);
@@ -50,13 +57,14 @@ void setup(){
     }
     SPI.begin();canOK=canbus.begin();
     Serial.print(F("[CAN] init="));Serial.println(canOK?F("OK"):F("FAILED"));
-    // HOME is loaded, outputs remain disabled until the local ARM button.
-    Serial.println(F("SLAVE101 CAN125K/8MHz. HOME=0. Close STOP circuit, wait master ready, press ARM D4."));
+    // HOME is loaded; PWM stays disabled until a valid CAN pose is accepted.
+    Serial.println(F("SLAVE101 CAN125K/8MHz AUTO-CAN. No ARM button. Fresh HB + valid MOVE enables motion."));
+    Serial.print(F("[STOP INPUT] D3 enabled="));Serial.println(USE_PHYSICAL_STOP);
     wdt_enable(WDTO_1S);
 }
 void loop(){
     uint32_t now=millis();
-    if(digitalRead(STOP_PIN)==HIGH)stopRobot(LOCK_STOP);
+    if(!stopContactOK())stopRobot(LOCK_STOP);
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
     if(errors){stopRobot(LOCK_CAN);canbus.clearOverflow();}
@@ -68,18 +76,16 @@ void loop(){
         if(f.can_id==CAN_STOP && f.can_dlc==2 && f.data[0]==0xE5 && f.data[1]==0x7A)stopRobot(LOCK_STOP);
         else if(f.can_id==CAN_HEARTBEAT && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION)
             slave_heartbeat(&state,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],now);
-        else if(f.can_id==CAN_MOVE && state.armed){
+        else if(f.can_id==CAN_MOVE){
             pose_t p;int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
             if(result<0)stopRobot(LOCK_CAN);
-            else if(result==1 && slave_pose(&state,&p,now))lastMoveSequence=assembly.sequence;
-        }
-    }
-    bool pressed=digitalRead(ARM_PIN)==LOW;
-    if(pressed!=buttonRaw){buttonRaw=pressed;buttonAt=now;}
-    if((uint32_t)(now-buttonAt)>=40 && buttonStable!=buttonRaw){
-        buttonStable=buttonRaw;
-        if(buttonStable && slave_arm(&state,pwmOK && canOK && !errors && digitalRead(STOP_PIN)==LOW,now)){
-            assembly_reset(&assembly);digitalWrite(PWM_OE,LOW);
+            else if(result==1){
+                bool wasArmed=state.armed;
+                if(slave_accept_pose(&state,&p,pwmOK && canOK && !errors && stopContactOK(),now)){
+                    lastMoveSequence=assembly.sequence;
+                    if(!wasArmed){digitalWrite(PWM_OE,LOW);Serial.println(F("[RUN] Valid CAN pose accepted; PWM enabled"));}
+                }
+            }
         }
     }
     uint8_t changes=slave_step(&state,now);
