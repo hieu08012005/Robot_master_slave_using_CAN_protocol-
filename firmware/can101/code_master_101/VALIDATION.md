@@ -1,5 +1,13 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## Sửa đảo RX/TX UART0 — 23/11/2026
+
+- Đối chiếu `HardwareSerial.h` của core esp32 2.0.17 thực tế và API Espressif: `begin(baud, config, rxPin, txPin, ...)`. Các sketch CAN trước truyền TX43 trước RX44, đảo đường UART ứng dụng. ROM vẫn có thể in trên TX mặc định trong khi chương trình không hiện log và không nhận START. Người dùng xác nhận cắm UART/COM và ROM chỉ xuất hiện lúc bật nguồn/RESET, không lặp tự phát.
+- Sửa sáu sketch ESP32-S3 liên quan: Master_CAN_Angle_Test, code_master_101, CAN_Test_101, WiFi_Test_101, tutorial Sender/Receiver. AS5600_UART, Single_Test và RobotMaster7 đã dùng RX/TX đúng nên không đổi. Không đổi chân SPI, CAN, góc test hoặc firmware Uno trong bản sửa UART.
+- Thêm Serial_Boot_Test chỉ in boot/ALIVE và echo dòng nhận để kiểm tra cả hai chiều mà không khởi tạo CAN/Wi-Fi/encoder/servo. Cả 7 build ESP32-S3 PASS (flash/RAM byte): **Serial boot 260205/18408; master test 281537/19072; master encoder/web 764937/47016; CAN test 280265/18912; Wi-Fi test 707297/44552; tutorial TX 278709/18888; tutorial RX 278349/18888**.
+- Host integration master góc → slave AUTO-CAN chạy lại PASS. Rà soát các lệnh Serial.begin theo hợp đồng RX44/TX43; không thêm unit test chỉ kiểm tra nguyên văn một dòng cấu hình. Chưa đo UART thật; cần xác nhận `[BOOT]`/`[STATE]` và phản hồi START sau upload. Build trước đây không phát hiện đảo chân vì cả hai đối số đều cùng kiểu int8_t.
+- Không đổi GUI Windows hoặc web nhúng ở bản sửa UART nên không cần GUI/frozen EXE smoke.
+
 ## Tự chạy từ CAN, bỏ nút và tăng biên độ — 23/11/2026
 
 - Theo yêu cầu mới: slave không cần nút ARM; STOP D3 mặc định không bắt buộc (`USE_PHYSICAL_STOP=0`), có thể bật tùy chọn NC. Cần MOVE ghép đủ/CRC/token/sequence/giới hạn đúng, heartbeat mới và CAN/PWM tốt để tự bật PWM. Heartbeat đơn lẻ không mở khóa. HOME và giới hạn servo gốc không đổi.

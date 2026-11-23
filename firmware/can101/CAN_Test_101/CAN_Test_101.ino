@@ -16,7 +16,7 @@ void initializeCAN(){
 }
 void setup(){
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    Serial.begin(115200,SERIAL_8N1,43,44);
+    Serial.begin(115200,SERIAL_8N1,44,43); // RX=44, TX=43, in this order.
 #else
     Serial.begin(115200);
 #endif

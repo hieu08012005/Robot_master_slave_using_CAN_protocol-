@@ -8,7 +8,7 @@
 #endif
 WebServer server(80);
 void setup(){
-    Serial.begin(115200,SERIAL_8N1,43,44);
+    Serial.begin(115200,SERIAL_8N1,44,43); // RX=44, TX=43.
     Serial.println("\r\n[BOOT] WIFI_TEST101 setup entered (no encoder, no CAN)");
     Serial.printf("[BOOT] SDK=%s resetReason=%d heap=%lu\r\n",ESP.getSdkVersion(),(int)esp_reset_reason(),(unsigned long)ESP.getFreeHeap());
     while(!startRobotAP())delay(3000);

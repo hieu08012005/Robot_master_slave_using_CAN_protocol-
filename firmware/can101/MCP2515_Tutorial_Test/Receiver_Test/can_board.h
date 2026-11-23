@@ -5,7 +5,7 @@
 
 inline void beginBoard(){
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
-    Serial.begin(115200,SERIAL_8N1,43,44);
+    Serial.begin(115200,SERIAL_8N1,44,43); // HardwareSerial: RX before TX.
     SPI.begin(CAN_SCK_PIN,CAN_MISO_PIN,CAN_MOSI_PIN,CAN_CS_PIN);
 #else
     Serial.begin(115200);

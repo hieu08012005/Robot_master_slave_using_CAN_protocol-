@@ -2,6 +2,10 @@
 
 Mở **Master_CAN_Angle_Test.ino** trong Arduino IDE và nạp cho ESP32-S3. Slave Uno dùng **code_slave_101/code_slave_101.ino**, không dùng Receiver_Test của bài tutorial. Bản này không cần encoder, Wi-Fi, WebSocket hoặc máy tính phát góc; ESP32 tự tạo chuỗi tư thế sau khi người vận hành cho phép.
 
+**Sửa mất Serial ngày 23/11/2026:** bản trước truyền ngược chân vào `Serial.begin()`. Thứ tự đúng là `Serial.begin(115200, SERIAL_8N1, TEST_UART_RX, TEST_UART_TX)` (**RX44 trước TX43**). Lỗi cũ có thể khiến chỉ thấy ROM nhưng không thấy log ứng dụng và không gửi START được qua cổng USB–UART. Đã sửa trong sketch này; cần upload lại bản mới. Không đổi cổng USB/board/CDC chỉ vì lỗi code này. Khi chỉ thấy ROM lúc RESET, chưa đủ kết luận board bị reset lặp.
+
+Sau nạp, mở đúng COM USB–UART, 115200, nhấn RESET: phải thấy `[BOOT] MASTER_CAN_ANGLE_TEST` và `[STATE]` mỗi giây. Gửi START + Newline sẽ có `[READY]`. Nếu vẫn chưa có log, có thể nạp [Serial_Boot_Test](../Serial_Boot_Test/README.md) để kiểm tra riêng `[ALIVE]` và `[RX] START` trước khi trở lại master test.
+
 ## Chân và tốc độ
 
 | Tín hiệu MCP2515 | ESP32-S3 master | Uno slave (giữ code_slave_101) |

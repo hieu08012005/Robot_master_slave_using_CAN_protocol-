@@ -8,6 +8,8 @@ Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần c
 
 ## Firmware đọc encoder AS5600 — bổ sung 03/11/2026
 
+**Sửa mất log Serial (23/11/2026):** các sketch CAN ESP32-S3 đã sửa thứ tự UART thành **RX44, TX43** theo API `Serial.begin(baud, config, rxPin, txPin)`. Lỗi cũ có thể chỉ hiện ROM, mất log chương trình và không nhận START dù cắm đúng cổng UART/COM. Có sketch [Serial_Boot_Test](firmware/can101/Serial_Boot_Test/README.md), bản xuất `E:\code_robot6_dof\Serial_Boot_Test`, chỉ in ALIVE/echo để kiểm tra hai chiều; cần nạp lại master sau khi test.
+
 **Master test góc tới slave (23/11/2026):** [Master_CAN_Angle_Test](firmware/can101/Master_CAN_Angle_Test/README.md), bản xuất `E:\code_robot6_dof\Master_CAN_Angle_Test`. ESP32-S3 tự gửi profile từng khớp ±10° (kẹp ±5°), HOME xen kẽ mỗi 3 giây, pose 10 Hz, J2=J1 và giữ giới hạn servo gốc. Dùng **CAN125 kbit/s / 8 MHz**, session/heartbeat/CRC/fragment tương thích **code_slave_101**; gõ START trên Serial; Uno tự chạy từ MOVE hợp lệ, không cần nút D3/D4 mặc định. STOP/! khóa cho tới START mới. Không cần encoder/Wi-Fi, khác test tutorial 500 kbit/s.
 
 **Test MCP2515 theo tutorial (19/11/2026):** bộ [MCP2515_Tutorial_Test](firmware/can101/MCP2515_Tutorial_Test/README.md), bản xuất `E:\code_robot6_dof\MCP2515_Tutorial_Test`, có Sender_Test và Receiver_Test. Dùng **500 kbit/s / 8 MHz / normal mode**, ID dữ liệu 0x036/DLC2 và phản hồi ứng dụng 0x037/DLC0, bộ đếm giả lập, Serial 115200. ESP32-S3 gửi/Uno nhận hoặc hai ESP32-S3; decoder cần đặt **500000 bit/s**, khác CAN101 và test cũ 125000. Xem README để đấu chân và phân biệt phản hồi ứng dụng với bit ACK CAN.

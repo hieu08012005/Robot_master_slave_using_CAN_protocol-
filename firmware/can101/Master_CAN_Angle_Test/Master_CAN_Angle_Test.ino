@@ -87,7 +87,8 @@ void printState(uint32_t now){
     }else Serial.println("[SLAVE PWM angles] -- (no fresh telemetry)");
 }
 void setup(){
-    Serial.begin(115200,SERIAL_8N1,TEST_UART_TX,TEST_UART_RX);delay(300);
+    // HardwareSerial.begin: baud, format, RX pin, TX pin (RX comes first).
+    Serial.begin(115200,SERIAL_8N1,TEST_UART_RX,TEST_UART_TX);delay(300);
     Serial.println("\r\n[BOOT] MASTER_CAN_ANGLE_TEST - ESP32-S3 -> code_slave_101");
     Serial.println("CAN125000 / MCP8MHz / CS10 MOSI11 SCK12 MISO13. No encoders or WiFi.");
     test_master_init(&master,millis());

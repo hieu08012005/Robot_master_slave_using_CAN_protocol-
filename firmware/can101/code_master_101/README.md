@@ -1,5 +1,7 @@
 # Master 101: 7 AS5600, MCP2515 CAN, Wi-Fi/WebSocket
 
+**Sửa UART ngày 23/11/2026:** `HardwareSerial.begin()` nhận **RX trước TX**. Code cũ gọi `43,44` bị đảo chân, khiến ROM vẫn in nhưng log chương trình/nhận lệnh qua USB–UART không hoạt động đúng. Đã sửa thành `UART_RX_PIN, UART_TX_PIN` = **44,43**. Lỗi này giải thích mất log ứng dụng; chưa xác nhận riêng trạng thái Wi-Fi vật lý. Cần nạp lại sketch. Có thể kiểm tra Serial riêng bằng [Serial_Boot_Test](../Serial_Boot_Test/README.md).
+
 Mở `code_master_101.ino` trong Arduino IDE. Nạp cho **ESP32-S3**. Nạp bản tương ứng `../code_slave_101/code_slave_101.ino` cho **Arduino Uno ATmega328P**. Hai sketch có đủ file `.c/.h` riêng và phải cập nhật đồng bộ `protocol.c/.h`, `can_io.h` khi thay giao thức.
 
 Đã đọc code gốc `E:\code_robot6_dof\code_uno_robot_6_dof\ArmRobot.ino`. Giữ nguyên lệnh ứng dụng ASCII **`MOVE J0 J1 J2 J3 J4 J5 J6 J7 stepDelay\n`**, quy ước robotAngle tương đối, HOME và cách đổi PWM. CAN cổ điển chỉ chở tối đa 8 byte/gói nên chuỗi này được phân mảnh và ghép lại, không thể đặt nguyên dòng MOVE vào một gói CAN. Không sửa code Uno gốc.

@@ -103,7 +103,7 @@ void networkTask(void*){
     }
 }
 void setup(){
-    Serial.begin(115200,SERIAL_8N1,43,44);
+    Serial.begin(115200,SERIAL_8N1,UART_RX_PIN,UART_TX_PIN);
     Serial.println("\r\n[BOOT] MASTER101 setup entered");
     Serial.printf("[BOOT] SDK=%s resetReason=%d heap=%lu PSRAM=%lu\r\n",
         ESP.getSdkVersion(),(int)esp_reset_reason(),(unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getPsramSize());
