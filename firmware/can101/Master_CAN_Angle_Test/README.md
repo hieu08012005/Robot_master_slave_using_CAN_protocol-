@@ -1,0 +1,93 @@
+# Master test góc CAN — ESP32-S3 → Uno code_slave_101
+
+Mở **Master_CAN_Angle_Test.ino** trong Arduino IDE và nạp cho ESP32-S3. Slave Uno dùng **code_slave_101/code_slave_101.ino**, không dùng Receiver_Test của bài tutorial. Bản này không cần encoder, Wi-Fi, WebSocket hoặc máy tính phát góc; ESP32 tự tạo chuỗi tư thế sau khi người vận hành cho phép.
+
+## Chân và tốc độ
+
+| Tín hiệu MCP2515 | ESP32-S3 master | Uno slave (giữ code_slave_101) |
+|---|---:|---:|
+| CS | GPIO10 | D10 |
+| SI/MOSI | GPIO11 | D11 |
+| SO/MISO | GPIO13 | D12 |
+| SCK | GPIO12 | D13 |
+| INT | Không nối | Không nối |
+| VCC | 5 V cho module TJA1050 5 V | 5 V |
+| GND | GND chung | GND chung |
+
+**CAN 125000 bit/s, MCP2515 thạch anh 8 MHz, SPI 1 MHz.** Logic analyzer chọn **125000**, không phải 500000 của tutorial. Dùng thư viện **autowp-mcp2515 1.3.1**. `can_io.h` đã có bản sửa xác nhận normal/one-shot, giống hệt slave; không sửa thư viện cài chung.
+
+ESP32 dùng chuyển mức **phù hợp SPI push-pull** giữa 3.3 V và module 5 V, đặc biệt MISO phải hạ về 3.3 V; không nối MISO 5 V trực tiếp vào ESP32. Kiểm tra schematic nếu module đã tích hợp chuyển mức. Hai module nối CANH↔CANH, CANL↔CANL, GND chung; 120 Ω giữa H/L ở mỗi đầu (tổng thường ~60 Ω khi tắt nguồn). Servo dùng nguồn riêng phù hợp, chung GND.
+
+Slave giữ các dây đã hướng dẫn: PCA9685 SDA=A4/SCL=A5, OE=D5 với pull-up ngoài 10 kΩ; nút STOP **NC** từ D3 xuống GND, nút ARM **NO** từ D4 xuống GND. D3 hở sẽ khóa; không cần đổi firmware slave để tự bỏ qua STOP/ARM.
+
+## Nạp và chạy
+
+1. Đặt robot ở HOME cơ khí tương ứng code cũ trước khi bật. Các góc servo HOME vẫn **83,100,100,83,82,82,82,84**. Slave boot nạp HOME vào PWM nhưng giữ OE HIGH tới khi ARM.
+2. Nạp **code_slave_101** cho Uno; Serial 115200 phải có `[CAN] init=OK`. Nếu Uno đang chạy Receiver_Test 500 kbit/s thì phải nạp lại slave này.
+3. Nạp Master_CAN_Angle_Test cho board ESP32-S3 thực tế của bạn. Với DevKit đang dùng: **ESP32S3 Dev Module**, đúng flash/PSRAM, **USB CDC On Boot Disabled**, cổng **USB–UART** (UART0 TX43/RX44). Serial Monitor **115200**, chọn kết thúc dòng **Newline** hoặc **Both NL & CR**.
+4. Sau RESET, xem `[BOOT] MASTER_CAN_ANGLE_TEST`, `[CAN] init=OK profile=VALID` và `[SLAVE] ... PWM=1 err=0x00`. Chưa có status 0x300 thì master chưa cho phép chạy. Nếu chỉ thấy `Project name: tinyuf2`, chưa thấy sketch này đang chạy.
+5. Gõ **START** rồi Enter. Master bắt đầu heartbeat, báo **WAIT_ARM**. Đảm bảo mạch STOP NC đóng, **nhấn rồi thả nút ARM D4 tại Uno**. Nhấn ARM sau START, không giữ ARM từ lúc boot. Khi nhận status `armed=1`, master chuyển **RUNNING** và gửi góc liên tục.
+6. Đầu tiên giữ HOME 3 giây, sau đó lần lượt thử từng khớp theo bảng dưới; chuỗi tự lặp. Không cần gõ thêm lệnh để đổi tư thế.
+7. Gõ **STOP** rồi Enter, hoặc gửi ký tự **!** (không cần Enter) để master khóa, hủy gói chuyển động đang chờ và yêu cầu STOP qua CAN. Nút STOP tại Uno vẫn hoạt động độc lập. Sau khi xử lý lỗi/dừng, cần **START mới + nhấn ARM mới**, không tự chạy lại khi cắm lại dây/nhận heartbeat.
+
+`?` rồi Enter in hướng dẫn. START khi đang chạy bị từ chối, không làm khớp đột ngột bắt đầu chu kỳ lại. Serial parser không chờ kết thúc dòng để tiếp tục phục vụ CAN; lệnh dài quá 15 ký tự bị bỏ qua.
+
+## Các góc gửi
+
+Đây là **robotAngle tương đối**, HOME=0; không phải góc servo tuyệt đối. Mỗi lần chỉ thử **một khớp logic**, riêng vai có hai servo luôn `J2=J1`. Xen giữa các tư thế lệch luôn có HOME. Mỗi tư thế giữ **3 giây**, mục tiêu lặp **10 Hz**, `stepDelay=20 ms` (servo chính nội suy 1°/bước).
+
+| Khớp thử | Độ lệch thử | Giới hạn robotAngle của slave |
+|---|---:|---:|
+| J0 | +5°, -5° | -80…97° |
+| J1 và J2 cùng nhau | +5°, -5° | -30…30° |
+| J3 | +5°, -5° | -43…67° |
+| J4 | +5°, -5° | -73…91° |
+| J5 | +5°, -5° | -77…78° |
+| J6 | +5°, -5° | -74…89° |
+| J7 kẹp | +3°, -3° | -76…87° |
+
+Ví dụ đầu chu kỳ:
+
+```text
+MOVE 0 0 0 0 0 0 0 0 20
+MOVE 5 0 0 0 0 0 0 0 20
+MOVE 0 0 0 0 0 0 0 0 20
+MOVE -5 0 0 0 0 0 0 0 20
+MOVE 0 0 0 0 0 0 0 0 20
+MOVE 0 5 5 0 0 0 0 0 20
+...
+```
+
+Chu kỳ có 28 tư thế, dài khoảng **84 giây**, quay về HOME giữa hai khớp/hai chiều. Có kiểm tra `pose_valid()` cho cả bảng và mỗi gói tạo ra. `test_config.h` giữ biên độ test chính 1…5°, kẹp 1…3° để tránh vô tình tăng quá xa. Giới hạn phần mềm đã được đối chiếu với bảng servo của code Uno; vẫn cần xác nhận lắp cơ khí/chiều servo/HOME đúng vì code không kiểm tra được va chạm. Kẹp J7 của slave gốc nhận setpoint trực tiếp sau khi tay đến mục tiêu, không nội suy giống 7 servo tay.
+
+## Frame và kiểm tra slave nhận được
+
+- 0x100: heartbeat mới mỗi 100 ms khi WAIT_ARM/RUNNING.
+- 0x200: dòng MOVE + CRC16, phân mảnh session/token/sequence giống hệt slave. Mỗi snapshot khoảng 100 ms, cách fragment tối thiểu 3 ms.
+- 0x080: STOP E5 7A mỗi 50 ms khi LOCKED.
+- 0x300: slave trả armed/reason/sequence MOVE đã nhận/error/PWM.
+- 0x301/0x302: slave trả góc **lệnh PWM**; Serial in `[SLAVE PWM angles]` khi cả hai nửa và status còn mới.
+
+`[TARGET]` cho biết mục tiêu master tạo, không tự chứng minh slave đã nhận. Khi chạy tốt, `[SLAVE] acceptedSeq` thay đổi và `[SLAVE PWM angles]` đi theo mục tiêu. Góc PWM phản hồi là trạng thái lệnh của Uno, **chưa đo góc thực của servo**; cần quan sát cơ cấu để xác nhận servo chạy.
+
+Master khóa khi mất status quá 500 ms, session slave đổi, slave báo khóa/lỗi, CAN lỗi hoặc packet chờ quá 100 ms. Slave tiếp tục có watchdog **500 ms cả heartbeat và MOVE hoàn chỉnh**. Không gửi lịch sử tư thế; một packet giữ snapshot nhất quán, gói tiếp theo dùng mục tiêu mới nhất. Bộ đệm bị kẹt quá hạn bị hủy thay vì gửi lại khi dây nối lại. Mất CAN khiến STOP từ master cũng có thể không tới slave, nên slave dùng watchdog và nút dừng tại chỗ.
+
+`masterReason`: 0=sẵn sàng/chạy, 1=boot, 2=STOP người dùng, 3=mất status, 4=session đổi, 5=slave khóa, 6=slave CAN/PWM lỗi, 7=CAN/buffer lỗi, 8=profile lỗi. `SLAVE reason`: 0=armed, 1=boot, 2=STOP, 3=watchdog, 4=CAN, 5=sensor (reserved), 6=PWM. Nếu `PWM=0`, kiểm tra PCA9685/nguồn/I²C; không thể khắc phục bằng tăng góc gửi.
+
+STOP của firmware giữ setpoint PWM cuối, không bảo đảm tải đã dừng cơ khí và không cắt nguồn servo. Giữ nút dừng phần cứng theo bố trí của hệ thống khi test.
+
+## Mã nguồn và kiểm thử
+
+- `test_master.c/.h`: profile và trạng thái test, không phụ thuộc Arduino.
+- `protocol.c/.h`, `can_io.h`: copy nguyên từ slave để giữ giao thức/driver đồng nhất.
+- `.ino`: SPI/Serial và nhận status/telemetry, không có Wi-Fi/encoder.
+- Host test: `python tests_can101/run_angle_master_tests.py` từ thư mục cha. Liên kết master test với `protocol.c`, `slave_state.c` thật của slave; đi hết chu kỳ, góc servo trong giới hạn gốc, CRC/session, nội suy, STOP/rearm, mất status/MOVE, slave reset, buffer kẹt, tràn sequence/millis.
+
+Kiểm chứng ngày **23/11/2026**:
+
+- `run_angle_master_tests.py`: PASS, gồm hai chu kỳ đầy đủ qua code slave thật (một lượt đi qua tràn millis), sequence wrap, dừng/rearm và các lỗi kể trên.
+- `run_tests.py`: PASS (giao thức CAN, slave/master gốc và bus encoder 7 kênh).
+- Arduino CLI / esp32 **2.0.17** / autowp-mcp2515 **1.3.1**, FQBN `esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=hwcdc,UploadMode=default`: build PASS, **281501 byte flash / 19072 byte RAM**.
+- Đối chiếu protocol.c/.h và can_io.h giống hệt slave.
+
+Chưa nạp board hoặc xác nhận cơ khí/CAN vật lý trong phiên này. Không thay code slave gốc hoặc GUI Windows; không cần GUI/frozen EXE smoke cho sketch riêng này. Build output chỉ ở `.build/`, không đưa vào Git.

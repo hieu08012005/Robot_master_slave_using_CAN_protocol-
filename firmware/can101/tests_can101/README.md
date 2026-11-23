@@ -8,6 +8,14 @@ python tests_can101/run_tests.py
 
 Cần Python và GCC trong PATH. Không cần phần cứng; test liên kết trực tiếp các module C thật. Mã kiểm thử không được Arduino build vì nằm ngoài hai thư mục sketch.
 
+Master test góc tự tạo profile, dùng đúng slave CAN101:
+
+```powershell
+python tests_can101/run_angle_master_tests.py
+```
+
+Liên kết `Master_CAN_Angle_Test/test_master.c` với `protocol.c` và `slave_state.c` thật: kiểm tra toàn chu kỳ 28 tư thế, giới hạn servo gốc/J2=J1, nội suy, CRC/session, STOP giữ góc/không tự rearm, mất status/MOVE, đổi session, lỗi PWM/CAN, packet kẹt quá hạn và tràn sequence/millis. Không giả lập vị trí vật lý của servo hoặc đo ACK/nguồn/bus thật.
+
 Regression khởi tạo CAN với source thư viện **autowp-mcp2515 1.3.1 thật** (cần g++):
 
 ```powershell
