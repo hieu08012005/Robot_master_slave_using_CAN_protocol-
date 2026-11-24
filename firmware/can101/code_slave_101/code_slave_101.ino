@@ -13,13 +13,41 @@ Adafruit_PWMServoDriver pwm(0x40);
 slave_state_t state;
 assembly_t assembly;
 bool canOK=false,pwmOK=false;
-uint32_t statusAt=0,telemetryAt=0;
+uint32_t statusAt=0,telemetryAt=0,canDiagnosticAt=0;
 uint8_t telemetryPhase=0,telemetrySequence=0,lastMoveSequence=0;
 int16_t telemetryPose[8];
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
 const int16_t minimum[8]={3,60,40,40,9,5,8,8};
 const int16_t maximum[8]={200,130,130,150,173,160,171,171};
+
+void printHexByte(uint8_t value){if(value<16)Serial.print('0');Serial.print(value,HEX);}
+void printCanDiagnostic(){
+    RobotCAN::Diagnostic d=canbus.diagnostic();
+    Serial.print(F("[CAN DIAG] stage="));
+    switch(d.stage){
+    case RobotCAN::INIT_RESET:Serial.print(F("RESET"));break;
+    case RobotCAN::INIT_BITRATE:Serial.print(F("BITRATE"));break;
+    case RobotCAN::INIT_NORMAL:Serial.print(F("NORMAL"));break;
+    case RobotCAN::INIT_ONE_SHOT:Serial.print(F("ONE_SHOT"));break;
+    case RobotCAN::INIT_OK:Serial.print(F("OK"));break;
+    default:Serial.print(F("NOT_STARTED"));break;
+    }
+    Serial.print(F(" libError="));Serial.println(d.libraryError);
+    Serial.print(F("[MCP] CTRL=0x"));printHexByte(d.control);
+    Serial.print(F(" STAT=0x"));printHexByte(d.status);
+    Serial.print(F(" CNF1/2/3="));printHexByte(d.cnf1);Serial.print('/');
+    printHexByte(d.cnf2);Serial.print('/');printHexByte(d.cnf3);Serial.println();
+    Serial.print(F("[MCP] EFLG=0x"));printHexByte(d.errorFlags);
+    Serial.print(F(" TEC="));Serial.print(d.txErrors);Serial.print(F(" REC="));Serial.println(d.rxErrors);
+    if(d.control==0xFF && d.status==0xFF && d.cnf1==0xFF && d.cnf2==0xFF && d.cnf3==0xFF)
+        Serial.println(F("[HINT] SPI reads FF: check VCC5V/GND/CS10/SI11/SO12/SCK13/module"));
+    else if(d.control==0 && d.status==0 && d.cnf1==0 && d.cnf2==0 && d.cnf3==0)
+        Serial.println(F("[HINT] SPI reads 00: check power, MISO/SO D12, CS and reset wiring"));
+    else if(d.stage==RobotCAN::INIT_NORMAL)
+        Serial.println(F("[HINT] NORMAL failed: inspect STAT/CTRL, oscillator and RXCAN/bus state"));
+    canDiagnosticAt=millis();
+}
 
 bool stopContactOK(){
 #if USE_PHYSICAL_STOP
@@ -57,6 +85,8 @@ void setup(){
     }
     SPI.begin();canOK=canbus.begin();
     Serial.print(F("[CAN] init="));Serial.println(canOK?F("OK"):F("FAILED"));
+    if(!canOK)printCanDiagnostic();
+    else Serial.println(F("[CAN DIAG] stage=OK"));
     // HOME is loaded; PWM stays disabled until a valid CAN pose is accepted.
     Serial.println(F("SLAVE101 CAN125K/8MHz AUTO-CAN. No ARM button. Fresh HB + valid MOVE enables motion."));
     Serial.print(F("[STOP INPUT] D3 enabled="));Serial.println(USE_PHYSICAL_STOP);
@@ -64,10 +94,11 @@ void setup(){
 }
 void loop(){
     uint32_t now=millis();
+    if(!canOK && (uint32_t)(now-canDiagnosticAt)>=2000U)printCanDiagnostic();
     if(!stopContactOK())stopRobot(LOCK_STOP);
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
-    if(errors){stopRobot(LOCK_CAN);canbus.clearOverflow();}
+    if(errors){stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
     if(slave_watchdog(&state,now))saveLock();
     // Drain a bounded batch before stepping motors. STOP always latches.
     can_frame f;

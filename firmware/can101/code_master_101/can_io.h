@@ -6,8 +6,17 @@
 /* One-shot avoids a stored MOVE being retransmitted after cable reconnect.
  * Only TXB0 is used for normal frames; TXB2 is reserved for STOP. */
 class RobotCAN {
+public:
+    enum InitStage : uint8_t { INIT_NOT_STARTED,INIT_RESET,INIT_BITRATE,INIT_NORMAL,INIT_ONE_SHOT,INIT_OK };
+    struct Diagnostic {
+        InitStage stage;
+        uint8_t libraryError,control,status,cnf1,cnf2,cnf3,errorFlags,txErrors,rxErrors;
+    };
+private:
     uint8_t cs;
     MCP2515 chip;
+    InitStage initStage=INIT_NOT_STARTED;
+    uint8_t initError=MCP2515::ERROR_OK;
     uint8_t read(uint8_t reg) {
         SPI.beginTransaction(SPISettings(1000000,MSBFIRST,SPI_MODE0));
         digitalWrite(cs,LOW);SPI.transfer(0x03);SPI.transfer(reg);
@@ -23,13 +32,28 @@ public:
     explicit RobotCAN(uint8_t pin):cs(pin),chip(pin,1000000,&SPI){}
     bool begin(){
         pinMode(cs,OUTPUT);digitalWrite(cs,HIGH);
-        if(chip.reset()!=MCP2515::ERROR_OK || chip.setBitrate(CAN_125KBPS,MCP_8MHZ)!=MCP2515::ERROR_OK)return false;
+        initStage=INIT_RESET;initError=chip.reset();
+        if(initError!=MCP2515::ERROR_OK)return false;
+        initStage=INIT_BITRATE;initError=chip.setBitrate(CAN_125KBPS,MCP_8MHZ);
+        if(initError!=MCP2515::ERROR_OK)return false;
         // autowp 1.3.1 setNormalOneShotMode compares masked CANSTAT (0xE0)
         // with OSM (0x08), so it always reports failure. Set/verify OSM
         // separately: OSM lives in CANCTRL, not CANSTAT.OPMOD.
-        if(chip.setNormalMode()!=MCP2515::ERROR_OK)return false;
+        initStage=INIT_NORMAL;initError=chip.setNormalMode();
+        if(initError!=MCP2515::ERROR_OK)return false;
+        initStage=INIT_ONE_SHOT;
         modify(0x0F,0x08,0x08);
-        return (read(0x0F)&0xE8)==0x08 && (read(0x0E)&0xE0)==0;
+        bool ready=(read(0x0F)&0xE8)==0x08 && (read(0x0E)&0xE0)==0;
+        if(ready)initStage=INIT_OK;
+        else initError=MCP2515::ERROR_FAIL;
+        return ready;
+    }
+    Diagnostic diagnostic(){
+        Diagnostic d;d.stage=initStage;d.libraryError=initError;
+        d.control=read(0x0F);d.status=read(0x0E);
+        d.cnf1=read(0x2A);d.cnf2=read(0x29);d.cnf3=read(0x28);
+        d.errorFlags=read(0x2D);d.txErrors=read(0x1C);d.rxErrors=read(0x1D);
+        return d;
     }
     bool receive(can_frame &f){return chip.readMessage(&f)==MCP2515::ERROR_OK;}
     bool send(uint16_t id,const uint8_t *d,uint8_t n,bool urgent=false){

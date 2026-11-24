@@ -4,6 +4,30 @@
 
 **Nạp lại cả Uno và master:** master cũ đợi slave armed rồi mới gửi MOVE sẽ không khởi động được phiên bản này. Đã cập nhật `Master_CAN_Angle_Test` và `code_master_101` để gửi heartbeat + MOVE khởi đầu. Frame và giới hạn servo giữ nguyên. Receiver_Test 500 kbit/s không điều khiển servo và không thay thế firmware này.
 
+## Khi thấy `[CAN] init=FAILED` — bổ sung 24/11/2026
+
+Đây là Uno chưa hoàn tất reset/cấu hình/chuyển chế độ MCP2515, không phải trạng thái đã kết nối CAN thành công. Dòng cũ chưa đủ xác định hỏng bộ phận nào. Nạp lại sketch Uno này rồi xem Serial 115200; khi lỗi, nó in ngay và lặp chẩn đoán mỗi 2 giây:
+
+```text
+[CAN DIAG] stage=RESET libError=1
+[MCP] CTRL=0xFF STAT=0xFF CNF1/2/3=FF/FF/FF
+[MCP] EFLG=0xFF TEC=255 REC=255
+[HINT] ...
+```
+
+Đây chỉ là ví dụ mất phản hồi SPI, không phải kết quả đã đo trên mạch của bạn. Gửi đủ các dòng CAN DIAG/MCP/HINT để xác định tiếp. Chẩn đoán chỉ đọc thanh ghi, không tự thử lại khởi tạo hoặc mở PWM. Khi init thành công chỉ in `stage=OK`; không in dump dài trong quá trình đang chạy.
+
+| Log | Cách khoanh vùng |
+|---|---|
+| Thanh ghi cấu hình đọc đồng loạt FF hoặc 00 | Kiểm tra nguồn/GND, CS-D10, SI-D11, SO-D12, SCK-D13, module và chân RESET. Chưa đủ kết luận IC hỏng chỉ từ giá trị này. |
+| stage=RESET | Driver chưa hoàn tất reset/cấu hình bộ lọc ban đầu. Đọc kèm CTRL/STAT để phân biệt SPI không phản hồi với lỗi chuyển mode. |
+| stage=BITRATE | Không hoàn tất thiết lập bitrate/config mode; kiểm tra lỗi SPI/chế độ. Driver không đo được tần số thạch anh thực tế. |
+| stage=NORMAL, CTRL/STAT đọc có ý nghĩa | Không xác nhận được normal mode; cần kiểm tra oscillator, RXCAN/trạng thái bus và phản hồi SPI. |
+| stage=ONE_SHOT | Không đọc lại đúng bit one-shot/normal; không bỏ kiểm tra này để ép chạy. |
+| init=OK nhưng master không nhận status | Chuyển sang kiểm tra CANH/CANL/GND, 125 kbit/s/8 MHz cả hai bên, nguồn transceiver và termination. |
+
+Trên Uno, đặc biệt **SO/MISO=D12, SCK=D13**; không lấy nguyên thứ tự GPIO12/13 của ESP32. Chỉ thiếu node ACK chưa đủ để kết luận lỗi reset/cấu hình SPI. Việc master báo `err=0x15` và Uno `init=FAILED` phù hợp với tình trạng Uno chưa tham gia CAN; chưa xác định duy nhất do dây hay module.
+
 ## Dây và nạp
 
 - MCP2515: **CS=D10, MOSI=D11, MISO=D12, SCK=D13**, VCC=5 V cho module TJA1050, GND chung, INT không nối.

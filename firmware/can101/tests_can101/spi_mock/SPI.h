@@ -8,7 +8,8 @@ public:
     uint8_t regs[256]={};
     uint8_t instruction=0,address=0,mask=0;
     unsigned phase=0;
-    bool absent=false,ignoreOSM=false;
+    bool absent=false,ignoreOSM=false,ignoreNormal=false;
+    uint8_t absentValue=0xFF;
     void begin(){}
     void beginTransaction(SPISettings){}
     void endTransaction(){}

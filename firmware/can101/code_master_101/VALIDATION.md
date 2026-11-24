@@ -1,5 +1,13 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## Chẩn đoán init FAILED theo từng bước — 24/11/2026
+
+- Wrapper ghi nhận bước RESET/BITRATE/NORMAL/ONE_SHOT/OK và mã lỗi. API diagnostic đọc CANCTRL/CANSTAT/CNF1/2/3/EFLG/TEC/REC, không đổi mode, bitrate hoặc phát frame. Các bản can_io.h của master/slave/master test đồng bộ.
+- Uno in bước lỗi và thanh ghi khi init thất bại, lặp lại mỗi 2 giây; không tự khởi tạo lại hoặc ARM. Khi init tốt chỉ in stage=OK, không dump dài trong lúc chạy. Không gọi clearOverflow liên tục khi chip chưa khởi tạo được.
+- Regression liên kết mcp2515.cpp thật: PASS cho init tốt, normal-mode từ chối, OSM không ghi được, SPI trả FF/00, đọc EFLG0x15/TEC128 và không làm mất STOP TXREQ. Host master góc → slave AUTO-CAN: PASS.
+- Build bằng Arduino IDE config/CLI, autowp1.3.1, AVR1.8.6/esp32 2.0.17: **Uno 13434 byte flash / 709 RAM; master test 281581 / 19072; master encoder/web 764981 / 47024**: PASS. Biên độ ±10°/kẹp±5°, HOME và wire protocol không đổi.
+- Đây là công cụ thu thêm bằng chứng; log FAILED cũ chưa đủ xác định phần cứng hỏng. Chưa đo SPI/nguồn/clock/ACK thật, cần log CAN DIAG/MCP/HINT từ Uno sau upload. Không thay GUI hoặc web nên không cần GUI/frozen EXE smoke.
+
 ## Sửa đảo RX/TX UART0 — 23/11/2026
 
 - Đối chiếu `HardwareSerial.h` của core esp32 2.0.17 thực tế và API Espressif: `begin(baud, config, rxPin, txPin, ...)`. Các sketch CAN trước truyền TX43 trước RX44, đảo đường UART ứng dụng. ROM vẫn có thể in trên TX mặc định trong khi chương trình không hiện log và không nhận START. Người dùng xác nhận cắm UART/COM và ROM chỉ xuất hiện lúc bật nguồn/RESET, không lặp tự phát.

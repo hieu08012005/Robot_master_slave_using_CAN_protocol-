@@ -24,6 +24,8 @@ python tests_can101/run_can_io_test.py --library 'G:\arduino ide\thu_vien_ide\li
 
 Đổi đường dẫn theo nơi cài thư viện. Test mô hình SPI/thanh ghi liên kết `mcp2515.cpp` thật: tái hiện `setNormalOneShotMode()` trả FAIL; wrapper mới khởi tạo thành công và xác nhận OSM/normal/125 kbit/s, gửi STOP đúng buffer, không ghi đè buffer bận, abort chỉ hủy MOVE, từ chối chip vắng hoặc OSM không ghi được. Test này chưa xác nhận transceiver/bus/ACK vật lý. Nếu đổi phiên bản thư viện, cần đối chiếu lại test tái hiện lỗi 1.3.1.
 
+Bổ sung 24/11/2026: kiểm tra chẩn đoán stage OK/RESET/NORMAL/ONE_SHOT, dữ liệu SPI toàn FF/00, CNF và lỗi truyền 0x15/TEC128. Đọc diagnostic không làm mất TXREQ của frame STOP đang chờ.
+
 Web smoke dùng Node.js, Chrome cài tại đường dẫn mặc định và Playwright:
 
 ```powershell

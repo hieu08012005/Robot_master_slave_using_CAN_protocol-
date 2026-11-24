@@ -87,11 +87,11 @@ STOP của firmware giữ setpoint PWM cuối, không bảo đảm tải đã d�
 - `.ino`: SPI/Serial và nhận status/telemetry, không có Wi-Fi/encoder.
 - Host test: `python tests_can101/run_angle_master_tests.py` từ thư mục cha. Liên kết master test với `protocol.c`, `slave_state.c` thật của slave; đi hết chu kỳ, góc servo trong giới hạn gốc, CRC/session, nội suy, STOP/START và tự chạy từ MOVE, mất status/MOVE, slave reset, buffer kẹt, tràn sequence/millis.
 
-Kiểm chứng ngày **23/11/2026**:
+Kiểm chứng ngày **24/11/2026**:
 
 - `run_angle_master_tests.py`: PASS, gồm hai chu kỳ đầy đủ qua code slave thật (một lượt đi qua tràn millis), sequence wrap, dừng/rearm và các lỗi kể trên.
 - `run_tests.py`: PASS (giao thức CAN, slave/master gốc và bus encoder 7 kênh).
-- Arduino CLI / esp32 **2.0.17** / autowp-mcp2515 **1.3.1**, FQBN `esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=hwcdc,UploadMode=default`: build PASS, **281537 byte flash / 19072 byte RAM**.
+- Arduino CLI / esp32 **2.0.17** / autowp-mcp2515 **1.3.1**, FQBN `esp32:esp32:esp32s3:CDCOnBoot=default,USBMode=hwcdc,UploadMode=default`: build PASS, **281581 byte flash / 19072 byte RAM**.
 - Đối chiếu protocol.c/.h và can_io.h giống hệt slave.
 
 Chưa nạp board hoặc xác nhận cơ khí/CAN vật lý trong phiên này. Đã cập nhật slave để tự chạy khi nhận MOVE hợp lệ và bỏ nút, không đổi HOME/giới hạn gốc; không đổi GUI Windows; không cần GUI/frozen EXE smoke cho sketch riêng này. Build output chỉ ở `.build/`, không đưa vào Git.
