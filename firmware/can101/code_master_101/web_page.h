@@ -9,7 +9,7 @@ const char WEB_PAGE[] PROGMEM=R"WEB(<!doctype html>
 <header><div><small>MASTER ESP32-S3 / SLAVE UNO</small><h1>Robot 6DOF · CAN</h1></div><span id="link">Chưa kết nối</span></header>
 <div class="card"><button id="stop" disabled>DỪNG KHẨN CẤP</button><p id="action" role="status" aria-live="polite">Đang kết nối WebSocket…</p>
 <small>Dừng nhận mục tiêu mới và giữ góc PWM cuối trên slave. Nút web phụ thuộc Wi-Fi/CAN và không cắt nguồn servo.</small>
-<br><button id="ready" disabled>Cho phép master gửi lại</button><p>Sau dừng: khắc phục lỗi rồi bấm cho phép master. Slave tự chạy khi nhận đủ lệnh góc CAN hợp lệ; không cần nút ARM.</p></div>
+<br><button id="ready" disabled>Cho phép master gửi lại</button><p>Chế độ test tự bắt đầu một lần sau khi đủ HOME và CAN. Sau dừng/lỗi: khắc phục rồi bấm cho phép master; không tự chạy lại.</p></div>
 <div class="card"><div id="summary">Chưa có dữ liệu</div><p id="state"></p><div id="frame"></div></div>
 <div class="card scroll"><table><thead><tr><th>Encoder</th><th>Raw / góc tuyệt đối</th><th>Nam châm</th><th>Khớp</th><th>Mục tiêu master</th><th>PWM slave*</th></tr></thead><tbody id="rows"></tbody></table>
 <p>* Góc lệnh PWM do Uno báo về, không phải góc đo thực của slave. Dấu — nghĩa là chưa có dữ liệu mới.</p></div>
@@ -20,7 +20,7 @@ for(let i=0;i<7;i++)$('rows').insertAdjacentHTML('beforeend',`<tr><td>E${i+1}</t
 function stale(){ $('link').textContent='MẤT KẾT NỐI / DỮ LIỆU CŨ';$('link').style.background='#872b35';$('ready').disabled=true;$('stop').disabled=!ws||ws.readyState!==1;$('state').textContent='Không xác nhận được trạng thái hiện tại của slave.';if(requestedStop)$('action').textContent='Mất liên lạc: chưa xác nhận trạng thái dừng hiện tại.';for(let i=0;i<7;i++){ $('goal'+i).textContent='—';$('slave'+i).textContent='—';$('raw'+i).textContent='—';$('mag'+i).textContent='—';}}
 function render(d){last=Date.now();lastData=d;$('link').textContent='WebSocket đang cập nhật';$('link').style.background='#246745';$('stop').disabled=false;$('ready').disabled=!d.masterStop||d.armed||!d.calibrated||!d.sensorFresh||!d.slaveFresh||!d.slaveReady||!d.valid.every(x=>x===0);
 $('summary').textContent=`Master: ${d.mode} · CAN slave: ${d.slaveFresh?'đang liên lạc':'mất / chưa có'} · lỗi CAN: ${d.canError}`;
-$('state').textContent=`Slave: ${d.slaveFresh?(d.armed?'ĐÃ CHO PHÉP':'ĐANG KHÓA'):'KHÔNG XÁC NHẬN'} · mã lý do ${d.reason} · zero ${d.zeroCount}/50`;
+$('state').textContent=`Slave: ${d.slaveFresh?(d.armed?'ĐÃ CHO PHÉP':'ĐANG KHÓA'):'KHÔNG XÁC NHẬN'} · mã lý do ${d.reason} · zero ${d.zeroCount}/50 · ${d.autoPending?'CHỜ TỰ KHỞI ĐỘNG':d.homeHold?'GIỮ HOME 3 GIÂY':d.masterStop?'ĐANG KHÓA':'ĐANG THEO GÓC'}`;
 $('frame').textContent='Lệnh master gần nhất: '+d.command;
 if(requestedStop){$('action').textContent=d.slaveFresh&&!d.armed&&d.masterStop?'Slave đã báo KHÓA.': 'Đã yêu cầu dừng; đang chờ slave xác nhận khóa.';}
 for(let i=0;i<7;i++){let j=joints[i];$('raw'+i).textContent=d.sensorFresh&&d.valid[i]!==1?`${d.raw[i]} / ${(d.raw[i]*360/4096).toFixed(2)}°`:'—';$('mag'+i).textContent=d.sensorFresh?(names[d.valid[i]]||'ERR'):'—';$('mag'+i).className=d.valid[i]===0?'good':'bad';$('goal'+i).textContent=d.calibrated&&d.sensorFresh&&d.valid.every(x=>x===0)?d.target[j]+'°':'—';$('slave'+i).textContent=d.slaveFresh&&d.anglesFresh?d.slave[j]+'°':'—';}}

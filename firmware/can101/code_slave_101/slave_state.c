@@ -1,4 +1,5 @@
 #include "slave_state.h"
+#include "slave_config.h"
 #include <string.h>
 void slave_init(slave_state_t *s,uint16_t token){memset(s,0,sizeof(*s));s->token=token;s->reason=LOCK_BOOT;s->target.delay_ms=20;}
 bool slave_lock(slave_state_t *s,uint8_t reason){
@@ -18,7 +19,9 @@ bool slave_arm(slave_state_t *s,bool hardware_ok,uint32_t now){
 }
 bool slave_pose(slave_state_t *s,const pose_t *p,uint32_t now){
     if(!s->armed || !pose_valid(p))return false;
-    s->target=*p;s->move_at=now;return true;
+    s->target=*p;
+    if(s->target.delay_ms<SLAVE_MIN_STEP_MS)s->target.delay_ms=SLAVE_MIN_STEP_MS;
+    s->move_at=now;return true;
 }
 bool slave_accept_pose(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now){
     if(!hardware_ok || !pose_valid(p) || !s->heartbeat_seen
@@ -38,6 +41,9 @@ uint8_t slave_step(slave_state_t *s,uint32_t now){
         else if(s->current[i]>s->target.angle[i]){s->current[i]--;changed|=(uint8_t)(1U<<i);}
         if(s->current[i]!=s->target.angle[i])moving=true;
     }
-    if(!moving && s->current[7]!=s->target.angle[7]){s->current[7]=s->target.angle[7];changed|=0x80;}
+    // Preserve arm-before-gripper ordering, but ramp the gripper too.
+    if(!moving && s->current[7]!=s->target.angle[7]){
+        s->current[7]+=s->current[7]<s->target.angle[7]?1:-1;changed|=0x80;
+    }
     return changed;
 }

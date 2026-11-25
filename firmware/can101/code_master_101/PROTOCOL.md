@@ -23,6 +23,8 @@ Token uint16 do Uno quản lý: tăng và lưu EEPROM địa chỉ **0–1** lú
 
 Heartbeat có sequence riêng, chỉ refresh khi token đúng và sequence mới. Bản 23/11/2026 không cần ARM D4: slave tự bật PWM khi nhận MOVE đầy đủ/đúng CRC/sequence/token/giới hạn, heartbeat mới trong 300 ms và CAN/PWM tốt. Master phải gửi MOVE cả khi armed=0 để bắt đầu; master cũ cần cập nhật. Heartbeat đơn lẻ không mở khóa. STOP D3 mặc định tắt (USE_PHYSICAL_STOP=0), có thể bật tùy chọn NC. Sau STOP/lỗi, master giữ latch tới START/PREPARE mới; slave cần MOVE hợp lệ phiên hiện tại để chạy lại. Watchdog kiểm tra cả heartbeat và MOVE mới trong 500 ms.
 
+Bản 25/11/2026 giữ nguyên byte frame, thêm tự bắt đầu một lần mỗi boot sau điều kiện sẵn sàng 3 giây. STOP/lỗi hủy lần tự bắt đầu; không tự tiếp tục khi reconnect. Hai master gửi delay=40; parser vẫn nhận 5…40, slave áp dụng `max(delay, SLAVE_MIN_STEP_MS)` (mặc định 40 ms) và chia 1°/bước cho cả J7 sau khi tay tới đích. Master encoder hủy packet gửi dở quá 100 ms; lần tự bắt đầu gửi HOME, chờ armed và giữ HOME 3 giây trước khi theo encoder. Xem hướng dẫn vận hành ở thư mục cha.
+
 Reason: 0=armed, 1=boot, 2=STOP, 3=timeout, 4=CAN/protocol error, 5=sensor (dự phòng; master hiện phát STOP chung), 6=PWM fault. STOP không thay đổi chuỗi MOVE; nó là CAN control ID riêng.
 
 MCP2515 dùng one-shot mode; TXB0 cho dữ liệu thường, TXB2 dành STOP. Hủy TXB0 khi khóa. Không giả định API send thành công nghĩa là node kia đã nhận: status/heartbeat/MOVE watchdog là cơ chế kiểm tra đầu cuối. Slave không chờ ACK trước mỗi bước servo và không tự mở khóa sau bus recovery.

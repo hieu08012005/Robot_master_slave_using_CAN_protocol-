@@ -1,6 +1,7 @@
 #include "test_master.h"
 #include "test_config.h"
 #include "slave_state.h"
+#include "startup_gate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -160,7 +161,30 @@ static void faults(void){
     assert(r.master.mode==TEST_LOCKED && r.master.reason==TEST_CAN_FAULT);
     assert(r.master.packet_len==0);
 }
+static void automatic_boot(void){
+    rig_t r;init(&r,0);startup_gate_t g;startup_gate_init(&g,true);
+    unsigned starts=0;
+    for(uint32_t t=0;t<7000;t++){
+        bool ready=r.master.has_status && (uint32_t)(t-r.master.status_at)<300
+            && !r.master.slave_armed && r.master.pwm_ok && !r.master.slave_error;
+        if(startup_gate_tick(&g,ready,t,TEST_AUTO_START_WAIT_MS)){
+            assert(test_master_start(&r.master,t));starts++;
+        }
+        tick(&r,t);
+        if(t<3000)assert(!r.slave.armed && r.poses==0);
+        if(t>=3200 && t<6000){
+            assert(r.slave.armed && r.master.mode==TEST_RUNNING);
+            for(unsigned j=0;j<8;j++)assert(r.slave.current[j]==0); // Initial HOME hold.
+        }
+    }
+    assert(starts==1 && r.slave.current[0]==TEST_JOINT_DEG);
+    test_master_stop(&r.master,TEST_USER_STOP);startup_gate_cancel(&g);
+    for(uint32_t t=7000;t<12000;t++){
+        tick(&r,t);assert(!startup_gate_tick(&g,true,t,TEST_AUTO_START_WAIT_MS));
+    }
+    assert(r.master.mode==TEST_LOCKED && !r.slave.armed);
+}
 int main(void){
-    limits_and_profile();full_cycle(0);full_cycle(UINT32_MAX-2000U);faults();
+    limits_and_profile();full_cycle(0);full_cycle(UINT32_MAX-2000U);faults();automatic_boot();
     puts("PASS: no-button angle master -> real slave CAN auto-start; all axes +/- within original limits; CRC/session/watchdog/interpolation, STOP/START, busy TX, sequence/millis wrap");
 }

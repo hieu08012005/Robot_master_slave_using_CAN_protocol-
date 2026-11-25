@@ -6,6 +6,7 @@ master=root/'code_master_101'
 slave=root/'code_slave_101'
 for name in ('protocol.h','protocol.c','can_io.h'):
     assert (master/name).read_bytes()==(slave/name).read_bytes(), name
+assert (master/'startup_gate.h').read_bytes()==(root/'Master_CAN_Angle_Test'/'startup_gate.h').read_bytes()
 build=root/'.build'/'can_tests'
 build.mkdir(parents=True,exist_ok=True)
 exe=build/'can_tests.exe'

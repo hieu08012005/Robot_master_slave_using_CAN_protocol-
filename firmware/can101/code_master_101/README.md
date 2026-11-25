@@ -1,5 +1,7 @@
 # Master 101: 7 AS5600, MCP2515 CAN, Wi-Fi/WebSocket
 
+**25/11/2026:** tự bắt đầu một lần sau zero + slave sẵn sàng liên tục 3 giây, giữ HOME 3 giây rồi theo encoder. Tốc độ 1°/40 ms, STOP/lỗi vẫn khóa tới thao tác cho phép mới. Xem [trình tự chạy và giới hạn HOME](../HUONG_DAN_CHAY_CAN101.md).
+
 **Sửa UART ngày 23/11/2026:** `HardwareSerial.begin()` nhận **RX trước TX**. Code cũ gọi `43,44` bị đảo chân, khiến ROM vẫn in nhưng log chương trình/nhận lệnh qua USB–UART không hoạt động đúng. Đã sửa thành `UART_RX_PIN, UART_TX_PIN` = **44,43**. Lỗi này giải thích mất log ứng dụng; chưa xác nhận riêng trạng thái Wi-Fi vật lý. Cần nạp lại sketch. Có thể kiểm tra Serial riêng bằng [Serial_Boot_Test](../Serial_Boot_Test/README.md).
 
 Mở `code_master_101.ino` trong Arduino IDE. Nạp cho **ESP32-S3**. Nạp bản tương ứng `../code_slave_101/code_slave_101.ino` cho **Arduino Uno ATmega328P**. Hai sketch có đủ file `.c/.h` riêng và phải cập nhật đồng bộ `protocol.c/.h`, `can_io.h` khi thay giao thức.
@@ -34,7 +36,7 @@ Nên dùng board package **esp32 2.0.17** đã build kiểm tra. Log người d�
 
 Sau RESET phải có `[BOOT] MASTER101 setup entered` và `[CAN] init=OK` trên master; Uno cũng in `[CAN] init=OK`. Nếu chỉ có `Project name: tinyuf2` / `Loaded app ... 0x410000` như log đã gửi, log đó đang chạy TinyUF2, chưa chứng minh firmware robot chạy. Kiểm tra đúng board thực tế, sketch, cổng nạp và kết quả upload trước khi đo ngoại vi; không tự đổi/ghi đè bootloader khi chưa xác định board.
 
-Master khi đang khóa vẫn **yêu cầu gửi STOP ID 0x080, data E5 7A mỗi 50 ms**, miễn CAN khởi tạo tốt và vòng lặp chạy. Không cần cho phép chuyển động để có lưu lượng này. Uno yêu cầu gửi status ID 0x300 mỗi 100 ms, kèm telemetry. Lệnh MOVE có sau zero + PREPARE; slave tự bật PWM khi nhận đủ MOVE hợp lệ và heartbeat mới. Việc API chấp nhận gửi không xác nhận slave đã nhận; cần node CAN hoạt động để ACK, nguồn/termination/tốc độ đúng và không bus-off.
+Master khi đang khóa vẫn **yêu cầu gửi STOP ID 0x080, data E5 7A mỗi 50 ms**, miễn CAN khởi tạo tốt và vòng lặp chạy. Không cần cho phép chuyển động để có lưu lượng này. Uno yêu cầu gửi status ID 0x300 mỗi 100 ms, kèm telemetry. Lệnh MOVE có sau zero + lần tự bắt đầu boot (hoặc PREPARE sau dừng); slave tự bật PWM khi nhận đủ MOVE hợp lệ và heartbeat mới. Việc API chấp nhận gửi không xác nhận slave đã nhận; cần node CAN hoạt động để ACK, nguồn/termination/tốc độ đúng và không bus-off.
 
 Đo theo thứ tự, GND logic analyzer nối GND mạch, lấy mẫu 10–24 MHz nếu máy hỗ trợ, bắt đầu capture **trước khi RESET**:
 
@@ -98,7 +100,7 @@ Cài bằng Library Manager. Không cần thư viện AS5600 riêng. Master ch�
 2. Bật slave: nạp các giá trị HOME vào PCA9685 nhưng **giữ OE HIGH và khóa chuyển động tới MOVE hợp lệ kèm heartbeat mới**. Điều này tránh reset Uno tự phát lệnh HOME khi hệ đang ở tư thế khác.
 3. Bật master, giữ cả 7 khớp đứng yên. Chờ 3 giây, sau đó 50 mẫu liên tục (~1 giây) báo `OK`, biến động mỗi kênh không quá ±8 raw tick quanh mẫu đầu. Mẫu lỗi/di chuyển làm lấy mốc lại. Zero chỉ lưu RAM.
 4. Kết nối Wi-Fi **Robot6DOF-101**, mật khẩu mặc định **robot101can**; mở **http://192.168.4.1**. Trình duyệt dùng WebSocket cổng 81, không cần Internet. Có thể đổi tên/mật khẩu trong `network_config.h`; đây là AP cục bộ, không mở cổng ra Internet.
-5. Khi 7 cảm biến tốt, zero đủ 50/50 và CAN có slave, bấm **Cho phép master gửi lại**. Master bắt đầu gửi heartbeat + MOVE; slave tự bật PWM khi lệnh hợp lệ, không cần nút.
+5. Khi 7 cảm biến tốt, zero đủ 50/50, AP sẵn sàng và CAN có slave/PWM tốt liên tục 3 giây, master tự gửi heartbeat + HOME một lần. Khi slave báo armed, giữ HOME 3 giây rồi theo encoder. Sau STOP/lỗi cần **Cho phép master gửi lại** hoặc Serial START; không tự mở lại.
 6. Slave tự chạy sau lệnh CAN đầy đủ, đúng CRC/session/giới hạn và heartbeat mới. Không cần nút D3/D4 mặc định; nếu USE_PHYSICAL_STOP=1 thì NC D3 phải đóng. Giữ master ở HOME khi bắt đầu và thử nhỏ từng trục trước.
 
 Đây là lấy mốc tương đối: tư thế encoder khởi động = robotAngle 0. Không tự xác định chiều quay hoặc tỉ số truyền; `ENCODER_DIRECTIONS` và `ENCODER_GAINS` mặc định +1 và 1:1, phải đối chiếu cơ khí. E1…E7 ánh xạ J0, J1/J2, J3, J4, J5, J6, J7. Sai chiều thì đổi +1↔−1 cho đúng encoder và lấy HOME lại. Chênh lệch được tính trong [-180°,180°); nếu trục encoder quay nhiều vòng cần thiết kế theo dõi vòng trước khi dùng.

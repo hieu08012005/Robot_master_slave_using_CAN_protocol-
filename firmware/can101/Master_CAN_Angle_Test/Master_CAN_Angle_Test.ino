@@ -5,12 +5,14 @@
 #include "test_config.h"
 #include "test_master.h"
 #include "can_io.h"
+#include "startup_gate.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32S3) || ARDUINO_USB_CDC_ON_BOOT
 #error "Select ESP32S3 Dev Module, USB CDC On Boot Disabled; use USB-UART"
 #endif
 
 RobotCAN canbus(TEST_CAN_CS);
 test_master_t master;
+startup_gate_t startup;
 bool canOK=false,anglesPending=false,hasAngles=false;
 uint8_t canErrors=0,anglesSequence=0;
 int8_t pendingAngles[8]={},slaveAngles[8]={};
@@ -18,11 +20,13 @@ uint32_t anglesAt=0,printAt=0,canRetryAt=0;
 char command[16];uint8_t commandLength=0;bool commandOverflow=false;
 
 void help(){
+    Serial.printf("AUTO boot=%u: waits for healthy locked slave for 3s, then HOME 3s. STOP cancels auto.\r\n",TEST_AUTO_START_ON_BOOT);
     Serial.println("START + Enter: send heartbeat and HOME; slave starts on valid CAN pose. No ARM button.");
     Serial.println("STOP + Enter or !: latch STOP; a new START is required to resume.");
     Serial.println("?: show help. Run with code_slave_101, CAN125k/8MHz (not tutorial500k).");
 }
 void emergencyStop(){
+    startup_gate_cancel(&startup);
     test_master_stop(&master,TEST_USER_STOP);
     if(canOK)canbus.abortMotion();
     Serial.println("[STOP] Requested over CAN; slave PWM may hold its last setpoint. Check slave status.");
@@ -37,6 +41,7 @@ void serialCommands(){
                 command[commandLength]=0;
                 if(!strcmp(command,"STOP"))emergencyStop();
                 else if(!strcmp(command,"START")){
+                    startup_gate_cancel(&startup);
                     if(canOK && !canErrors && test_master_start(&master,millis()))
                         Serial.println("[READY] Sending heartbeat + HOME; waiting for slave to accept the CAN pose.");
                     else Serial.println("[START DENIED] Need fresh locked slave, PWM OK, CAN OK. Check status below.");
@@ -92,8 +97,10 @@ void setup(){
     Serial.println("\r\n[BOOT] MASTER_CAN_ANGLE_TEST - ESP32-S3 -> code_slave_101");
     Serial.println("CAN125000 / MCP8MHz / CS10 MOSI11 SCK12 MISO13. No encoders or WiFi.");
     test_master_init(&master,millis());
+    startup_gate_init(&startup,TEST_AUTO_START_ON_BOOT!=0);
     SPI.begin(TEST_CAN_SCK,TEST_CAN_MISO,TEST_CAN_MOSI,TEST_CAN_CS);
     canOK=canbus.begin();canRetryAt=millis();
+    if(!canOK)startup_gate_cancel(&startup);
     Serial.printf("[CAN] init=%s profile=%s\r\n",canOK?"OK":"FAILED",test_profile_valid()?"VALID":"INVALID");
     if(!test_profile_valid())test_master_stop(&master,TEST_INTERNAL_FAULT);
     help();
@@ -111,6 +118,14 @@ void loop(){
         for(uint8_t i=0;i<12 && canbus.receive(f);i++)handleFrame(f,millis());
     }
     serialCommands();
+    if(master.reason!=TEST_BOOT && master.reason!=TEST_NO_FAULT)startup_gate_cancel(&startup);
+    bool ready=canOK && !canErrors && master.mode==TEST_LOCKED && master.has_status
+        && (uint32_t)(millis()-master.status_at)<300U && !master.slave_armed
+        && master.pwm_ok && !master.slave_error && test_profile_valid();
+    if(startup_gate_tick(&startup,ready,millis(),TEST_AUTO_START_WAIT_MS)){
+        if(test_master_start(&master,millis()))
+            Serial.println("[AUTO] Starting once: HOME 3s, then angle test. STOP or ! to stop.");
+    }
     test_frame_t frame;bool hasFrame=test_master_next(&master,millis(),&frame);
     if(master.abort_motion){
         if(canOK)canbus.abortMotion();

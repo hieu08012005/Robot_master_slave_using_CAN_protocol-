@@ -12,12 +12,17 @@
 #include "web_page.h"
 #include "wifi_start.h"
 #include "esp_system.h"
+#include "startup_gate.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32S3) || ARDUINO_USB_CDC_ON_BOOT
 #error "Select ESP32S3 and disable USB CDC On Boot; encoders use GPIO19/20"
 #endif
 RobotCAN canbus(CAN_CS_PIN);
 parallel_i2c_t bus;
 master_control_t control;
+startup_gate_t startup;
+bool bootHome=false,homeTiming=false;
+uint32_t homeAt=0,startAt=0;
+char serialCommand[16];uint8_t serialLength=0;bool serialOverflow=false;
 as5600_sample_t samples[7];
 WebServer http(WIFI_HTTP_PORT);
 WebSocketsServer websocket(WIFI_WS_PORT);
@@ -26,7 +31,7 @@ std::atomic<int> prepareResult(0);
 std::atomic<bool> apReady(false);
 portMUX_TYPE snapshotMux=portMUX_INITIALIZER_UNLOCKED;
 struct Snapshot {
-    uint32_t sampledAt,statusAt,anglesAt;bool hasStatus,hasAngles,stop,armed,calibrated,slaveReady;
+    uint32_t sampledAt,statusAt,anglesAt;bool hasStatus,hasAngles,stop,armed,calibrated,slaveReady,autoPending,home;
     uint8_t mode,zeroCount,canError,reason,valid[7];uint16_t raw[7];int target[8],slave[8];char command[TEXT_CAP];
 } snapshot;
 bool canOK=false,sensorsOK=false,stopLatched=true,hasStatus=false,slaveArmed=false,slaveReady=false;
@@ -38,16 +43,46 @@ int slaveAngles[8]={},pendingAngles[8]={};char lastCommand[TEXT_CAP]="";
 
 bool allHealthy(){for(unsigned i=0;i<7;i++)if(samples[i].result!=AS5600_OK)return false;return true;}
 void latchStop(){
+    startup_gate_cancel(&startup);bootHome=false;homeTiming=false;
     stopLatched=true;packetLen=0;packetOffset=0;canbus.abortMotion();
     if(control.mode==MASTER_RUN)control.mode=MASTER_FAULT;
+}
+void serialCommands(){
+    for(uint8_t n=0;n<32 && Serial.available();n++){
+        char c=(char)Serial.read();
+        if(c=='!'){latchStop();webPrepare.store(false);serialLength=0;serialOverflow=false;Serial.println("[STOP] Latched");continue;}
+        if(c=='\r' || c=='\n'){
+            serialCommand[serialLength]=0;
+            if(!serialOverflow && serialLength){
+                if(!strcmp(serialCommand,"STOP")){latchStop();webPrepare.store(false);Serial.println("[STOP] Latched");}
+                else if(!strcmp(serialCommand,"START"))webPrepare.store(true);
+                else Serial.println("[CMD] START / STOP + Enter, or !");
+            }
+            serialLength=0;serialOverflow=false;
+        }else if(serialLength<sizeof(serialCommand)-1 && !serialOverflow)serialCommand[serialLength++]=c;
+        else serialOverflow=true;
+    }
+}
+bool readyToStart(uint32_t now){
+    return canOK && !canError && hasStatus && slaveReady && !slaveArmed
+        && (uint32_t)(now-statusAt)<300 && allHealthy() && control.count==ZERO_SAMPLES
+        && (uint32_t)(now-control.last_sample)<100;
+}
+bool startMotion(uint32_t now,bool automatic){
+    if(!stopLatched || !readyToStart(now))return false;
+    if(control.mode!=MASTER_RUN && !master_rearm(&control,samples,now))return false;
+    stopLatched=false;packetLen=0;bootHome=automatic;homeTiming=false;startAt=now;
+    Serial.println(automatic?"[AUTO] HOME 3s after slave armed, then encoder tracking; STOP or ! cancels":"[START] Encoder tracking enabled");
+    return true;
 }
 void publish(uint32_t now){
     Snapshot s={};s.sampledAt=control.last_sample;s.statusAt=statusAt;s.anglesAt=anglesAt;
     s.hasStatus=hasStatus;s.hasAngles=hasAngles;s.stop=stopLatched;s.armed=slaveArmed;
+    s.autoPending=startup.pending;s.home=bootHome;
     s.calibrated=control.count==ZERO_SAMPLES;s.mode=(uint8_t)control.mode;s.slaveReady=slaveReady;
     s.zeroCount=(uint8_t)control.count;s.canError=canError;s.reason=reason;
     for(unsigned i=0;i<7;i++){s.valid[i]=(uint8_t)samples[i].result;s.raw[i]=samples[i].raw;}
-    for(unsigned i=0;i<8;i++){s.target[i]=control.pose[i];s.slave[i]=slaveAngles[i];}
+    for(unsigned i=0;i<8;i++){s.target[i]=bootHome?0:control.pose[i];s.slave[i]=slaveAngles[i];}
     memcpy(s.command,lastCommand,sizeof(s.command));
     portENTER_CRITICAL(&snapshotMux);snapshot=s;portEXIT_CRITICAL(&snapshotMux);
     snapshotAt=now;
@@ -90,6 +125,8 @@ void networkTask(void*){
             json+=",\"armed\":";json+=s.armed?"true":"false";
             json+=",\"slaveReady\":";json+=s.slaveReady?"true":"false";
             json+=",\"calibrated\":";json+=s.calibrated?"true":"false";
+            json+=",\"autoPending\":";json+=s.autoPending?"true":"false";
+            json+=",\"homeHold\":";json+=s.home?"true":"false";
             json+=",\"reason\":";json+=s.reason;json+=",\"zeroCount\":";json+=s.zeroCount;
             json+=",\"canError\":";json+=s.canError;
             json+=",\"raw\":[";for(unsigned i=0;i<7;i++){if(i)json+=',';json+=s.raw[i];}json+=']';
@@ -108,6 +145,7 @@ void setup(){
     Serial.printf("[BOOT] SDK=%s resetReason=%d heap=%lu PSRAM=%lu\r\n",
         ESP.getSdkVersion(),(int)esp_reset_reason(),(unsigned long)ESP.getFreeHeap(),(unsigned long)ESP.getPsramSize());
     master_init(&control);
+    startup_gate_init(&startup,AUTO_START_ON_BOOT!=0);
     for(unsigned i=0;i<7;i++)samples[i].result=AS5600_I2C_ERROR;
     publish(millis());
     Serial.println("[BOOT] Creating network task before CAN/encoders");
@@ -126,7 +164,7 @@ void setup(){
     Serial.printf("[ENC] init=%s\r\n",sensorsOK?"OK":"FAILED");
     if(!canOK || !sensorsOK)latchStop();
     Serial.println("MASTER101: CAN 125k / MCP8MHz. WiFi Robot6DOF-101, pass robot101can, http://192.168.4.1");
-    Serial.println("Giu HOME 3s + 50 mau. Bam PREPARE tren web; slave tu chay khi nhan MOVE hop le, khong can ARM.");
+    Serial.printf("AUTO boot=%u: giu master o HOME; zero 50/50 + slave OK 3s -> HOME slave 3s -> chay. STOP web/Serial hoac !.\r\n",AUTO_START_ON_BOOT);
 }
 void loop(){
     uint32_t now=millis();
@@ -138,6 +176,7 @@ void loop(){
             (unsigned)sensorsOK,(unsigned)control.mode,control.count,(unsigned)stopLatched);
     }
     if(webStop.exchange(false)){latchStop();webPrepare.store(false);}
+    serialCommands();
     if(canOK){canError=canbus.errors();if(canError){latchStop();canbus.clearOverflow();}}
     if(hasStatus && (uint32_t)(now-statusAt)>CONTROL_TIMEOUT_MS)latchStop();
     master_watchdog(&control,now);
@@ -166,13 +205,21 @@ void loop(){
             }
         }
     }
+    now=millis();
     if(webPrepare.exchange(false)){
-        prepareResult.store(2);
-        if(canOK && !canError && hasStatus && slaveReady && !slaveArmed && (uint32_t)(now-statusAt)<300 && allHealthy()
-            && control.count==ZERO_SAMPLES && (uint32_t)(now-control.last_sample)<100){
-            if(control.mode==MASTER_RUN || master_rearm(&control,samples,now)){stopLatched=false;packetLen=0;prepareResult.store(1);}
-        }
+        startup_gate_cancel(&startup);
+        bool started=startMotion(now,false);prepareResult.store(started?1:2);
+        if(!started)Serial.println("[START DENIED] Need calibrated healthy sensors and fresh locked slave, PWM/CAN OK");
     }
+    if(startup_gate_tick(&startup,apReady.load() && stopLatched && readyToStart(now),now,AUTO_START_WAIT_MS))
+        (void)startMotion(now,true);
+    if(!stopLatched && !slaveArmed && (uint32_t)(now-startAt)>1000U)latchStop();
+    if(bootHome && slaveArmed){
+        if(!homeTiming){homeTiming=true;homeAt=now;}
+        if((uint32_t)(now-homeAt)>=BOOT_HOME_HOLD_MS){bootHome=false;Serial.println("[HOME] Hold finished; encoder tracking");}
+    }
+    // Cancel a stalled fragmented pose; never release a stale packet later.
+    if(!stopLatched && packetLen && (uint32_t)(now-moveAt)>100U)latchStop();
     now=millis();
     if(stopLatched){
         if(canOK && (uint32_t)(now-stopAt)>=50){uint8_t d[2]={0xE5,0x7A};if(canbus.send(CAN_STOP,d,2,true))stopAt=now;}
@@ -180,7 +227,7 @@ void loop(){
         if((uint32_t)(now-hbAt)>=100){uint8_t d[4]={PROTOCOL_VERSION,(uint8_t)token,(uint8_t)(token>>8),hbSeq};if(canbus.send(CAN_HEARTBEAT,d,4)){hbAt=now;hbSeq++;}}
         else{
             if(!packetLen && (uint32_t)(now-moveAt)>=100){
-                pose_t p;for(unsigned i=0;i<8;i++)p.angle[i]=control.pose[i];p.delay_ms=STEP_DELAY_MS;
+                pose_t p;for(unsigned i=0;i<8;i++)p.angle[i]=bootHome?0:control.pose[i];p.delay_ms=STEP_DELAY_MS;
                 packetLen=(uint8_t)pose_packet(&p,packet);packetOffset=0;packetIndex=0;moveSeq++;moveAt=now;
                 pose_text(&p,lastCommand,sizeof(lastCommand));
             }

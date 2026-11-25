@@ -1,5 +1,17 @@
 # Kiểm chứng CAN 101 — 15/11/2026
 
+## 25/11/2026 — chuyển động chậm và tự bắt đầu boot
+
+- So sánh ArmRobot.ino gốc: tay đã chia 1°/bước, delay mặc định 20 ms; kẹp đặt trực tiếp. Giữ HOME/giới hạn/chiều và định dạng frame, không sửa file gốc.
+- Nay slave giới hạn 1°/40 ms, chia bước kẹp sau tay; cả hai master gửi delay=40. Không chạy bù khi vòng lặp trễ, không reset timer mỗi khi nhận mục tiêu mới.
+- Hai master có startup_gate: chờ sẵn sàng liên tục 3 giây và chỉ tự thử một lần/boot. STOP hoặc lỗi hủy auto; không tự rearm khi kết nối phục hồi. Master encoder gửi HOME/giữ 3 giây sau armed, rồi theo encoder. Timeout chưa armed 1 giây, packet dở >100 ms đều khóa.
+- run_tests.py PASS: giao thức, 7 encoder, calibration, STOP/watchdog, sàn tốc độ, kẹp, đổi mục tiêu liên tục, tràn millis, auto một lần và hủy trước khi ready.
+- run_angle_master_tests.py PASS: ghép master với slave thật, chu kỳ 28 tư thế, auto boot không START, HOME đầu chu kỳ, STOP không tự chạy lại, CRC/session/timeout.
+- web_smoke.cjs PASS: desktop/mobile, trạng thái chờ auto/HOME, STOP/PREPARE, cảm biến lỗi, stale, không lỗi JS. Đã xem ảnh mobile/desktop. Không thay GUI Windows hoặc EXE nên không cần build/frozen smoke của ứng dụng Windows.
+- Arduino CLI: Uno 13462 byte flash / 709 RAM; master test 281945 / 19080; master encoder 766273 / 47064.
+- Chưa nạp phần cứng hoặc xác nhận tốc độ/chuyển động cơ khí. HOME là setpoint; không thể đảm bảo đi êm từ tư thế thật chưa biết khi vừa bật PWM.
+
+
 ## Chẩn đoán init FAILED theo từng bước — 24/11/2026
 
 - Wrapper ghi nhận bước RESET/BITRATE/NORMAL/ONE_SHOT/OK và mã lỗi. API diagnostic đọc CANCTRL/CANSTAT/CNF1/2/3/EFLG/TEC/REC, không đổi mode, bitrate hoặc phát frame. Các bản can_io.h của master/slave/master test đồng bộ.

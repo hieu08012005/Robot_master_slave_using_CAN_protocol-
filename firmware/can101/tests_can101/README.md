@@ -36,3 +36,7 @@ node tests_can101/web_smoke.cjs
 WebSocket được giả lập ở đầu trình duyệt để xác nhận DOM/trạng thái/nút thao tác; không kiểm tra stack Wi-Fi/WebSocket trên ESP32 hay bus vật lý. Ảnh desktop/mobile được xuất `.build/webtest/` để xem bố cục. Không đưa `.build` vào Git.
 
 Bản 23/11/2026 bỏ nút ARM: test auto-start kiểm tra heartbeat đơn lẻ không bật PWM; cần MOVE đầy đủ/đúng CRC/giới hạn, đúng phiên, heartbeat mới và hardware_ok. Profile mới thử khớp ±10°, kẹp ±5°.
+
+## Bổ sung 25/11/2026
+
+run_tests.py kiểm tra sàn 40 ms, kẹp từng 1°, không chạy bù, newest-target, startup_gate một lần/boot và STOP hủy auto. run_angle_master_tests.py thêm tích hợp tự bắt đầu sau 3 giây, HOME 3 giây và STOP không tự mở lại. web_smoke.cjs kiểm tra thêm nhãn chờ tự khởi động và giữ HOME.

@@ -2,6 +2,7 @@
 #include "slave_state.h"
 #include "master_control.h"
 #include "app_config.h"
+#include "startup_gate.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -54,9 +55,10 @@ static void safety_tests(void){
     assert(!slave_arm(&s,true,0));assert(!slave_pose(&s,&p,0));
     assert(!slave_heartbeat(&s,9,1,0));assert(slave_heartbeat(&s,10,1,0));
     assert(!slave_arm(&s,false,0));assert(slave_arm(&s,true,0));
-    assert(slave_pose(&s,&p,0));assert(slave_step(&s,10)==0x7f && s.current[0]==1 && s.current[7]==0);
+    assert(slave_pose(&s,&p,0));assert(slave_step(&s,39)==0);
+    assert(slave_step(&s,40)==0x7f && s.current[0]==1 && s.current[7]==0);
     assert(slave_lock(&s,LOCK_STOP));assert(s.token==11);
-    assert(slave_step(&s,20)==0 && s.current[0]==1 && s.current[7]==0);
+    assert(slave_step(&s,50)==0 && s.current[0]==1 && s.current[7]==0);
     assert(s.target.angle[0]==1 && s.target.angle[7]==0);
     assert(!slave_pose(&s,&p,20));assert(!slave_heartbeat(&s,10,2,20));
     assert(slave_heartbeat(&s,11,0,20));assert(!s.armed); // HB cannot rearm
@@ -69,9 +71,11 @@ static void safety_tests(void){
     assert(slave_watchdog(&s,1201));
     assert(slave_heartbeat(&s,s.token,100,1300));assert(slave_arm(&s,true,1300));
     p.angle[0]=-5;assert(slave_pose(&s,&p,1300));
-    slave_step(&s,1310);assert(s.current[0]==0); // newest target replaces old
-    for(uint32_t now=1320;now<=1410;now+=10)slave_step(&s,now);
-    assert(s.current[0]==-5 && s.current[7]==20); // gripper after arm arrives
+    slave_step(&s,1340);assert(s.current[0]==0); // newest target replaces old
+    for(uint32_t now=1380;now<=1700;now+=40)slave_step(&s,now);
+    assert(s.current[0]==-5 && s.current[7]>0 && s.current[7]<20); // gripper ramps after arm
+    for(uint32_t now=1740;now<=2540;now+=40)slave_step(&s,now);
+    assert(s.current[7]==20);
     s.heartbeat_at=s.move_at=0xfffffff0U;assert(!slave_watchdog(&s,20));
     assert(slave_watchdog(&s,600));
 }
@@ -88,7 +92,7 @@ static void auto_can_tests(void){
     assert(slave_heartbeat(&s,42,2,302));
     assert(slave_accept_pose(&s,&p,true,302) && s.armed);
     assert(s.target.angle[0]==10 && s.move_at==302);
-    (void)slave_step(&s,322);assert(s.current[0]==1);
+    (void)slave_step(&s,342);assert(s.current[0]==1);
     assert(slave_lock(&s,LOCK_STOP) && s.token==43);
     assert(!slave_accept_pose(&s,&p,true,323) && !s.armed);
     assert(!slave_heartbeat(&s,42,3,323));
@@ -110,4 +114,42 @@ static void calibration_tests(void){
     s[6].result=AS5600_OK;master_sample(&m,s,1040);assert(m.mode==MASTER_FAULT);
     assert(master_rearm(&m,s,1040));assert(m.zero[6]==4090);
 }
-int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();puts("PASS: CAN fragmentation/CRC/replay/loss/order, strict MOVE, calibration, STOP/watchdog, validated-pose auto-start, nonblocking motion");}
+static void slow_motion_tests(void){
+    slave_state_t s;slave_init(&s,1);
+    pose_t p={{5,5,5,-5,5,-5,5,5},5};
+    uint32_t base=UINT32_MAX-100U;
+    assert(slave_heartbeat(&s,1,0,base));assert(slave_accept_pose(&s,&p,true,base));
+    unsigned moved=0;
+    for(uint32_t dt=1;dt<=450;dt++){
+        // Frequent newest targets must not reset or accelerate the step timer.
+        if(dt%10==0)assert(slave_pose(&s,&p,base+dt));
+        int16_t before[8];memcpy(before,s.current,sizeof(before));
+        uint8_t change=slave_step(&s,base+dt);
+        if(change){assert(dt%40==0);moved++;}
+        for(unsigned j=0;j<8;j++)assert(s.current[j]-before[j]>=-1 && s.current[j]-before[j]<=1);
+        assert(s.current[1]==s.current[2]);
+        if(dt<200)assert(s.current[7]==0);
+    }
+    assert(moved==9 && !memcmp(s.current,p.angle,sizeof(s.current)));
+    p.angle[7]=-5;assert(slave_pose(&s,&p,base+450));
+    slave_step(&s,base+1000);assert(s.current[7]==4); // No catch-up burst after stall.
+    slave_lock(&s,LOCK_STOP);slave_step(&s,base+2000);assert(s.current[7]==4);
+}
+static void startup_tests(void){
+    startup_gate_t g;startup_gate_init(&g,true);
+    assert(!startup_gate_tick(&g,false,0,3000));
+    assert(!startup_gate_tick(&g,true,100,3000));
+    assert(!startup_gate_tick(&g,true,3099,3000));
+    assert(!startup_gate_tick(&g,false,3100,3000));
+    assert(!startup_gate_tick(&g,true,4000,3000));
+    assert(startup_gate_tick(&g,true,7000,3000));
+    assert(!startup_gate_tick(&g,true,10000,3000)); // Never auto-rearm after first attempt.
+    startup_gate_init(&g,true);startup_gate_cancel(&g);
+    assert(!startup_gate_tick(&g,true,100,3000));
+    assert(!startup_gate_tick(&g,true,10000,3000)); // STOP before readiness cancels.
+    startup_gate_init(&g,false);assert(!startup_gate_tick(&g,true,10000,0));
+    startup_gate_init(&g,true);
+    assert(!startup_gate_tick(&g,true,UINT32_MAX-1000U,3000));
+    assert(startup_gate_tick(&g,true,1999,3000));
+}
+int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();slow_motion_tests();startup_tests();puts("PASS: protocol/calibration/STOP/watchdog, 40ms arm+gripper ramp, newest target, one-shot boot auto-start and wrap");}

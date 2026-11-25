@@ -1,5 +1,7 @@
 # Robot 6-DOF — 3D + UART MOVE / Master–Slave
 
+**CAN robot 25/11/2026:** [Hướng dẫn chạy](firmware/can101/HUONG_DAN_CHAY_CAN101.md): chia bước tay/kẹp 1°/40 ms, tự bắt đầu một lần sau điều kiện chờ, giữ HOME cũ; STOP/lỗi vẫn khóa tới START/PREPARE mới. Bản test góc và bản encoder đều đã cập nhật; không đổi ứng dụng Windows.
+
 Ứng dụng Windows dùng **PyQt5**, UART **115200 / 8N1**, điều khiển **UDP 50 Hz** và video **JPEG qua UDP**. Cả hai laptop chạy cùng một `Robot6DOF.exe`, chọn chế độ Master hoặc Slave. Kết nối hai máy bằng IPv4 Tailscale; cũng hỗ trợ IPv4 LAN.
 
 Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần có trách nhiệm rõ ràng. Thư mục `tests/` chỉ chứa kiểm thử, không cần đưa lên máy chạy `.exe`.
