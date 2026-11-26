@@ -2,10 +2,12 @@
 
 Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. Không cần cài Python, Internet hoặc Wi-Fi ESP32. Camera USB chỉ hiển thị trên laptop đang chạy app.
 
+**Sửa bám encoder chậm (26/11):** nạp lại **cả ESP32 `code_master_uart_101` và Uno `code_slave_101`**. Theo encoder dùng 1°/20 ms (mặc định Uno gốc), CAN pose mỗi 50 ms; HOME/test thủ công/test tự động giữ 1°/40 ms. App EXE không đổi. Nếu chỉ nạp master, Uno cũ vẫn ép 40 ms. Boot master mới in `[TIMING] encoderStep=20 ms CANpose=50 ms; HOME/test step=40 ms`. UART TX có bộ đệm; bỏ snapshot nếu thiếu chỗ, không chờ log trong vòng điều khiển. Kẹp vẫn chờ tay đạt đích rồi mới chạy.
+
 ## Nạp đúng firmware
 
 - **ESP32-S3:** mở `E:\code_robot6_dof\code_master_uart_101\code_master_uart_101.ino`. Bản này không khởi tạo Wi-Fi/WebSocket. Không nạp nhầm `code_master_101` hoặc `Master_CAN_Angle_Test` cũ.
-- **Uno:** dùng `E:\code_robot6_dof\code_slave_101\code_slave_101.ino`, bản chia bước 1°/40 ms. Không cần nút ARM. Nếu đang dùng đúng bản này thì không cần thay firmware Uno.
+- **Uno:** dùng `E:\code_robot6_dof\code_slave_101\code_slave_101.ino`, bản sàn bước 20 ms, vẫn nhận yêu cầu bước 40 ms. Không cần nút ARM. Cần nạp lại nếu đang dùng bản sàn 40 ms trước đó.
 - ESP32 chọn board **ESP32S3 Dev Module**, **USB CDC On Boot: Disabled**, cắm cổng ghi **UART/COM**. UART0 RX44/TX43, 115200/8N1. Thư viện MCP2515: **autowp-mcp2515** (`mcp2515.h`). Bản đã kiểm tra dùng Arduino ESP32 2.0.17.
 - Giữ dây CAN hiện có: **125000 bit/s**, thạch anh **8 MHz** ở cả hai module. ESP32: CS10/MOSI11/SCK12/MISO13. Uno: CS10/MOSI11/MISO12/SCK13. Xem README phần cứng cũ về nguồn và chuyển mức logic module TJA1050; không đưa MISO 5 V trực tiếp vào ESP32.
 - AS5600 E1…E7: SDA **20,21,47,48,45,0,35**, SCL chung **19**. Cấu hình này giữ nguyên bản đang hoạt động; GPIO35 không dùng được trên một số module có bộ nhớ Octal chiếm chân.
@@ -30,7 +32,7 @@ Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. 
 | Test góc thủ công | Không cần master cơ khí/encoder tốt. START, chờ HOME xong, kéo thanh hoặc nhập số. Gửi giá trị cuối sau 100 ms dừng chỉnh, cập nhật pose 10 Hz. Nút HOME đặt tất cả về 0. |
 | Test tự động | Không cần thao tác encoder. START, HOME, rồi lần lượt từng khớp +10°, HOME, −10°, HOME; kẹp ±5°. Mỗi bước 3 giây, lặp tới STOP. |
 
-Đổi chế độ sau STOP. START mới luôn bắt đầu bằng HOME, không phát lại slider của phiên trước. Giới hạn robotAngle theo slave: J0 −80…97; J1/J2 −30…30; J3 −43…67; J4 −73…91; J5 −77…78; J6 −74…89; J7 −76…87 độ. J2 luôn bằng J1. Các giới hạn là giới hạn mã nguồn, không phải bảo đảm tránh va chạm mọi tư thế. Slave chia bước tay 1°/40 ms; kẹp cũng chia bước, chạy sau khi tay đạt đích.
+Đổi chế độ sau STOP. START mới luôn bắt đầu bằng HOME, không phát lại slider của phiên trước. Giới hạn robotAngle theo slave: J0 −80…97; J1/J2 −30…30; J3 −43…67; J4 −73…91; J5 −77…78; J6 −74…89; J7 −76…87 độ. J2 luôn bằng J1. Các giới hạn là giới hạn mã nguồn, không phải bảo đảm tránh va chạm mọi tư thế. Slave chia bước tay 1°/20 ms khi theo encoder, 1°/40 ms khi HOME/test; kẹp cũng chia bước, chạy sau khi tay đạt đích. 30° vẫn cần khoảng 0,6 giây chỉ tính các bước 20 ms, cộng trễ lấy mẫu/truyền và đáp ứng servo thật; không phải nhảy ngay tới góc đích.
 
 HOME robotAngle bằng 0 tương ứng góc servo gốc **83,100,100,83,82,82,82,84**; không thay HOME của dự án cũ.
 

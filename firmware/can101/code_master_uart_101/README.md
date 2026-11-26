@@ -1,6 +1,8 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
-Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Giữ Uno `code_slave_101` bản chia bước 1°/40 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash lên Uno.
+Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Dùng Uno `code_slave_101` bản sàn bước 20 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash sketch master lên Uno.
+
+**Cập nhật phản hồi encoder:** nạp lại cả master và Uno. Encoder vẫn lấy mẫu 20 ms, gửi pose CAN mỗi 50 ms, giãn fragment 1 ms; khi theo encoder yêu cầu bước 1°/20 ms như mặc định Uno gốc. HOME/MANUAL/AUTO vẫn yêu cầu 40 ms. Chỉ nạp master sẽ còn bị Uno bản cũ ép 40 ms. Boot in `[TIMING] encoderStep=20 ms CANpose=50 ms; HOME/test step=40 ms`. UART0 cấu hình TX ring buffer 2048 byte trước begin; snapshot trạng thái chỉ ghi khi đủ chỗ (kèm dự phòng overhead), bỏ snapshot lúc nghẽn, không chờ truyền cả dòng trong vòng điều khiển. Không tăng baud/đổi protocol. App EXE hiện tại dùng được; watchdog 500 ms không đổi.
 
 Không tự chạy khi boot/kết nối: app phải gửi START có checksum, boot/session đúng. Sau START, về HOME, chờ telemetry góc lệnh 0 và giữ 3 giây; quá 15 giây thì khóa. Chế độ ENCODER lấy mốc sau boot 3 giây + 50 mẫu yên; MANUAL/AUTO không cần encoder tốt. AUTO từng khớp ±10°, kẹp ±5°. STOP hoặc lỗi giữ khóa tới START mới.
 

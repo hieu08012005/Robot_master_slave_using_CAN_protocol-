@@ -39,4 +39,6 @@ Bản 23/11/2026 bỏ nút ARM: test auto-start kiểm tra heartbeat đơn lẻ 
 
 ## Bổ sung 25/11/2026
 
-run_tests.py kiểm tra sàn 40 ms, kẹp từng 1°, không chạy bù, newest-target, startup_gate một lần/boot và STOP hủy auto. run_angle_master_tests.py thêm tích hợp tự bắt đầu sau 3 giây, HOME 3 giây và STOP không tự mở lại. web_smoke.cjs kiểm tra thêm nhãn chờ tự khởi động và giữ HOME.
+run_tests.py kiểm tra sàn 20 ms (cập nhật 26/11), vẫn tôn trọng yêu cầu 40 ms, kẹp từng 1°, không chạy bù, newest-target, startup_gate một lần/boot và STOP hủy auto. run_angle_master_tests.py thêm tích hợp tự bắt đầu sau 3 giây, HOME 3 giây và STOP không tự mở lại. web_smoke.cjs kiểm tra thêm nhãn chờ tự khởi động và giữ HOME.
+
+`python run_pc_uart_tests.py`: parser UART + actual UART `.ino` với mock Arduino/SPI/cảm biến, bộ ghép CAN và slave state thật. Kiểm tra START/HOME/STOP/epoch, mất heartbeat/status, lỗi encoder, 20 ms cho encoder so với 40 ms cho AUTO, và TX đầy thì bỏ snapshot. Bài đổi encoder +30° ở hai pha thời gian đo lần bước PWM đầu và thời điểm tới đích; giới hạn regression 120/750 ms. Thời gian này là mô phỏng, không tính driver/điện/CAN bus thật/đáp ứng motor.

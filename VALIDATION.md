@@ -1,5 +1,14 @@
 # Kết quả kiểm chứng
 
+## 26/11/2026 — sửa phản hồi chậm khi theo encoder
+
+- Đối chiếu `ArmRobot.ino` gốc: mặc định 20 ms/bước; bản trước ép 40 ms ở cả master và Uno. Khôi phục encoder UART 20 ms/bước, Uno sàn 20 ms; HOME/manual/auto tiếp tục gửi 40 ms. CAN pose 100 → 50 ms, fragment 3 → 1 ms. Không sửa app EXE/Wi-Fi master/góc/HOME/watchdog.
+- Kiểm tra core Arduino ESP32 2.0.17 cục bộ: HardwareSerial TX mặc định `_txBufferSize(0)`. Đã đặt 2048 byte trước begin và kiểm tra chỗ trống trước snapshot; tránh đợi truyền telemetry dài trong vòng control. Mock kiểm tra TX đầy không ghi snapshot, còn chỗ thì ghi bình thường.
+- Regression chạy `.ino` thật + protocol/assembly/slave state thật với fake sensor/Arduino/CAN: đổi E1 +30° ở hai pha thời gian. Trước sửa: bước PWM đầu tối đa **71 ms**, tới đích **1231 ms**, fail ngưỡng 750 ms. Sau sửa: **59 ms / 639 ms**, pass. Số liệu mô phỏng không bao gồm thời gian I/O driver và điện/cơ thật; không phải cam kết latency phần cứng.
+- `run_pc_uart_tests.py`, `run_tests.py`, `run_angle_master_tests.py` đều đạt. Bao phủ 20 ms floor/40 ms requested, 1° mỗi nhịp/no catch-up, J2=J1, newest target, kẹp sau tay, STOP/session/watchdog, START/HOME, lỗi encoder.
+- Arduino CLI compile cả hai đạt: S3 core 2.0.17 **286825 byte flash / 19528 byte RAM**; Uno **13462 byte flash / 709 byte RAM**. Không upload robot.
+- Không đổi GUI/đóng gói nên EXE và hash bên dưới giữ nguyên. Cần nạp lại **cả hai board** để kích hoạt tốc độ mới; nếu Uno còn bản cũ sẽ tiếp tục ép 40 ms.
+
 ## Cập nhật 26/11/2026 — app UART/CAN và slave STEP
 
 - `build.ps1` hoàn tất exit 0: **31/31 unittest**, source/frozen GUI UART-CAN, source/frozen native WebGL + loopback MOVE, source/frozen màn hình network cũ, frozen local Master/Slave. Test âm tính chiếm cổng UDP trả exit 1 đúng mong đợi. Các test mạng chạy có quyền loopback.

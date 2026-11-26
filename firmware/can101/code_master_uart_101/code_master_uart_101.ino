@@ -55,6 +55,9 @@ void sendState(uint32_t now){
     s+=",\"target\":[";for(unsigned i=0;i<8;i++){if(i)s+=',';s+=linkState.target.angle[i];}s+=']';
     s+=",\"angles\":[";for(unsigned i=0;i<8;i++){if(i)s+=',';s+=(int)angles[i];}s+="]}";
     uint8_t crc=0;for(size_t i=0;i<s.length();i++)crc^=(uint8_t)s[i];
+    // UART status must not stall encoder/CAN servicing. Leave room for ring-buffer overhead.
+    // Drop this snapshot when congested; the next one contains the latest state.
+    if(Serial.availableForWrite()<(int)(s.length()+64U))return;
     Serial.printf("@%s*%02X\n",s.c_str(),crc);
 }
 void command(const pc_command_t &c,uint32_t now){
@@ -92,6 +95,7 @@ void readPC(uint32_t now){
     }
 }
 void setup(){
+    Serial.setTxBufferSize(2048); // Core 2.0.17 defaults to an unbuffered TX path.
     Serial.begin(115200,SERIAL_8N1,44,43);
     bootID=esp_random();if(!bootID)bootID=1;
     test_master_init(&linkState,millis());master_init(&encoder);
@@ -100,6 +104,7 @@ void setup(){
     for(unsigned i=0;i<7;i++)samples[i].result=AS5600_I2C_ERROR;
     bootAt=millis();
     Serial.printf("[BOOT] UART101 no WiFi; CAN=%u sensors=%u. Manual START only. STOP=!\n",canOK,sensorsOK);
+    Serial.printf("[TIMING] encoderStep=%u ms CANpose=%u ms; HOME/test step=40 ms\n",(unsigned)STEP_DELAY_MS,(unsigned)TEST_POSE_MS);
 }
 void loop(){
     uint32_t now=millis();readPC(now);
@@ -153,7 +158,7 @@ void loop(){
         linkState.external_pose=source!=PC_AUTO || homing;
         if(homing){memset(&linkState.target,0,sizeof(linkState.target));linkState.target.delay_ms=40;}
         else if(source==PC_MANUAL)linkState.target=manualPose;
-        else if(source==PC_ENCODER){for(unsigned i=0;i<8;i++)linkState.target.angle[i]=encoder.pose[i];linkState.target.delay_ms=40;}
+        else if(source==PC_ENCODER){for(unsigned i=0;i<8;i++)linkState.target.angle[i]=encoder.pose[i];linkState.target.delay_ms=STEP_DELAY_MS;}
     }
     test_frame_t frame;bool wasActive=active();bool have=test_master_next(&linkState,now,&frame);
     if(wasActive && !active()){trip(linkState.reason==TEST_STATUS_TIMEOUT?"SLAVE_STATUS_TIMEOUT":"CAN_PACKET_TIMEOUT",true);have=false;}

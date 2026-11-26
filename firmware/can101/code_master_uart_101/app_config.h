@@ -13,7 +13,8 @@
 #define BOOT_SETTLE_MS 3000U
 #define ZERO_SAMPLES 50U
 #define ZERO_TOLERANCE_TICKS 8
-#define STEP_DELAY_MS 40
+// Encoder tracking: match the original Uno default. HOME/manual/auto remain 40 ms.
+#define STEP_DELAY_MS 20
 // Temporary test mode: automatic start once, after calibration and ready slave.
 #define AUTO_START_ON_BOOT 0
 #define AUTO_START_WAIT_MS 3000U

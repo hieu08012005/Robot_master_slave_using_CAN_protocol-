@@ -1,5 +1,7 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+**26/11/2026, bản app UART:** sàn `SLAVE_MIN_STEP_MS=20` thay 40. Master UART mới yêu cầu 20 ms khi theo encoder; HOME/test vẫn yêu cầu 40 ms và slave tôn trọng mức chậm hơn. Cần nạp lại cả Uno/master để sửa bám encoder chậm. Mỗi nhịp vẫn tối đa 1°, không chạy bù nhiều bước, không đổi HOME/giới hạn/STOP/watchdog. Kẹp vẫn chờ tay đạt đích. Các master cũ gửi 40 ms vẫn chạy 40 ms.
+
 **25/11/2026:** giới hạn bước 1°/40 ms cho cả tay và kẹp; master tự bắt đầu một lần sau điều kiện chờ. Xem [trình tự chạy đầy đủ](../HUONG_DAN_CHAY_CAN101.md).
 
 **Bản 23/11/2026:** Uno tự bật PWM khi nhận **MOVE đầy đủ, đúng CRC/session/sequence/giới hạn**, heartbeat mới trong 300 ms và CAN/PWM tốt. Không cần nút ARM D4. Mặc định **không bắt buộc STOP D3** (`USE_PHYSICAL_STOP=0` trong `slave_config.h`), để D3/D4 trống được.

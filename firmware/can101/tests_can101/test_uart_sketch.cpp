@@ -8,10 +8,12 @@ static assembly_t assembly;
 static uint8_t accepted=0,hbSeqTest=0;
 static uint32_t pcSeq=0;
 static bool injectSensorError=false,statusEnabled=true;
+static uint16_t encoder0Raw=100;
 extern "C" bool platform_esp32_init(parallel_i2c_io_t*){return true;}
 extern "C" bool parallel_i2c_init(parallel_i2c_t*,const parallel_i2c_io_t*,uint8_t,uint32_t,uint32_t){return true;}
 extern "C" void as5600_read_all(parallel_i2c_t*,as5600_sample_t out[7]){
     for(unsigned i=0;i<7;i++){out[i].raw=100;out[i].result=AS5600_OK;}
+    out[0].raw=encoder0Raw;
     if(injectSensorError)out[2].result=AS5600_MAGNET_WEAK;
 }
 extern "C" const char *as5600_result_text(as5600_result_t){return "MAG_WEAK";}
@@ -48,16 +50,40 @@ static void run(unsigned duration,bool heartbeat=false){
 }
 int main(){
     slave_init(&slave,99);assembly_reset(&assembly);setup();run(5000);
+    assert(Serial.txCapacity==2048);
+    auto count=Serial.lines.size();Serial.txFree=0;sendState(mockTime);
+    assert(Serial.lines.size()==count); // Congested UART drops status, never waits in control loop.
+    Serial.txFree=2048;sendState(mockTime);assert(Serial.lines.size()==count+1);
     assert(!active() && !slave.armed && encoder.count==50); // boot never runs
     auto start=cmd("START AUTO",epoch);Serial.feed(start);run(4500,true);
     assert(active() && slave.armed && !homing);
+    assert(slave.target.delay_ms==40); // AUTO remains slow.
     auto oldEpoch=epoch;Serial.feed("!\n");run(200,true);
     assert(!active() && epoch!=oldEpoch && !strcmp(firstCause,"USER_STOP"));
     Serial.feed(start);run(1000,true);assert(!active()); // replayed START/heartbeat cannot rearm
     Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());
     run(600,false);assert(!active() && !strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT"));
     run(700);assert(!strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT")); // Slave STOP cannot overwrite root cause
-    Serial.feed(cmd("START ENCODER",epoch));run(300,true);assert(active());
+    Serial.feed(cmd("START ENCODER",epoch));run(4200,true);assert(active() && !homing);
+    assert(slave.target.delay_ms==20);
+    // Measure from an encoder change through the actual sketch, CAN assembly,
+    // and slave stepping. Fake hardware costs zero time: a software baseline only.
+    unsigned worstFirst=0,worstReach=0;
+    for(unsigned phase: {0U,49U}){
+        while(mockTime%100!=phase)run(1,true);
+        encoder0Raw=441; // +29.97 degrees => target +30
+        uint32_t began=mockTime,first=0;
+        while(mockTime-began<1600 && slave.current[0]!=30){
+            run(1,true);if(!first && slave.current[0]>0)first=mockTime-began;
+        }
+        assert(slave.current[0]==30 && active());
+        if(first>worstFirst)worstFirst=first;
+        if(mockTime-began>worstReach)worstReach=mockTime-began;
+        encoder0Raw=100;run(1500,true);assert(slave.current[0]==0);
+    }
+    std::cout<<"Encoder +30 deg, worst of two phases: first PWM step="<<worstFirst
+             <<" ms; target reached="<<worstReach<<" ms"<<std::endl;
+    assert(worstFirst<=120 && worstReach<=750);
     injectSensorError=true;run(40,true);assert(!active() && !strcmp(firstCause,"E3_MAG_WEAK"));
     injectSensorError=false;run(300,true);assert(!active());
     Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());

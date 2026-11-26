@@ -26,6 +26,9 @@ public:
 };
 struct FakeSerial {
     std::deque<char> rx;std::vector<std::string> lines;
+    size_t txCapacity=0;int txFree=2048;
+    size_t setTxBufferSize(size_t n){txCapacity=n;return n;}
+    int availableForWrite(){return txFree;}
     void begin(unsigned,int,int,int){} int available(){return (int)rx.size();}
     int read(){char x=rx.front();rx.pop_front();return x;}
     void println(const char *s){lines.push_back(s);}

@@ -1,6 +1,8 @@
 # Robot 6-DOF — app UART/CAN, camera USB và mô hình slave
 
-**Bản hiện tại 26/11/2026:** bấm đúp `dist/Robot6DOF.exe` mở app điều khiển **ESP32-S3 qua USB-UART**, không dùng Wi-Fi ESP32. Chọn COM, xem log, START/STOP, test slave thủ công/tự động, camera USB tại laptop và mô hình slave từ STEP. **Kết nối không tự chạy; phải START.** Dùng firmware mới [code_master_uart_101](firmware/can101/code_master_uart_101/README.md) và giữ Uno `code_slave_101` chia bước 1°/40 ms. Xem [hướng dẫn vận hành mới](HUONG_DAN_APP_UART_CAN.md) trước khi nạp/chạy.
+**Bản hiện tại 26/11/2026:** bấm đúp `dist/Robot6DOF.exe` mở app điều khiển **ESP32-S3 qua USB-UART**, không dùng Wi-Fi ESP32. Chọn COM, xem log, START/STOP, test slave thủ công/tự động, camera USB tại laptop và mô hình slave từ STEP. **Kết nối không tự chạy; phải START.** Dùng firmware mới [code_master_uart_101](firmware/can101/code_master_uart_101/README.md) và Uno `code_slave_101`. Xem [hướng dẫn vận hành mới](HUONG_DAN_APP_UART_CAN.md) trước khi nạp/chạy.
+
+**Sửa bám encoder chậm:** nạp lại cả master UART và Uno: encoder 1°/20 ms, CAN pose 50 ms, TX UART có bộ đệm/không chờ snapshot. HOME/test vẫn 1°/40 ms; START/STOP/watchdog, HOME và góc giới hạn không đổi. Không cần đổi EXE. Kết quả mô phỏng đổi 30°: tới đích 1231 → 639 ms, chưa đo trên servo thật.
 
 Mô hình STEP thể hiện góc lệnh PWM slave báo về, không phải góc đo thực; trục/chiều 3D và kẹp chưa hiệu chuẩn cơ khí. App giữ nguyên màn hình MOVE cũ qua `--uart-move`; màn hình NMEA/UDP hai laptop cũ mở bằng `--network-control`. Các mục lịch sử bên dưới mô tả các chế độ riêng đó.
 
