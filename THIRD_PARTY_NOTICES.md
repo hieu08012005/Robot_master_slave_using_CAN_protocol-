@@ -1,5 +1,7 @@
 # Thư viện và tài sản nhúng
 
+Mô hình slave bổ sung 26/11/2026 lấy từ STEP do người dùng cung cấp `V3-Robot_6DOFSTEM_In_3D_200826.STEP`. Chuyển thành 423 mesh bằng FreeCAD 1.1.4, giảm còn 356707 tam giác, nén vào `main.py`; không nhúng runtime FreeCAD. Hash STEP lưu ở `SLAVE_STEP_SHA256`. Phần viewer slave dùng lại Three.js bên dưới; khớp/chiều cần hiệu chuẩn thực tế, kẹp minh họa. File CAD gốc không bị sửa và không được đưa vào Git.
+
 Mô hình HTML do người dùng cung cấp: `MASTER_V4_1_XEM_CHUYEN_DONG.html`, SHA256 `d9ca15ad460434f9576b8f29ee8da62b1ae14ea5f5e9ccf27ec9cf2921fc6c93`. Ứng dụng nhúng nguyên bản nén trong `main.py`, sau đó thêm phần điều khiển/khớp kẹp khi nạp. Không sửa file nguồn ngoài dự án.
 
 ## Three.js — MIT license

@@ -1,5 +1,7 @@
 # BÀN GIAO DỰ ÁN ROBOT 6-DOF — MASTER / SLAVE
 
+**Hiện tại 26/11/2026:** màn hình mặc định đã đổi sang UART/CAN một laptop, camera USB cục bộ, mô hình slave từ STEP và START thủ công. Đọc [HUONG_DAN_APP_UART_CAN.md](HUONG_DAN_APP_UART_CAN.md) và [firmware UART101](firmware/can101/code_master_uart_101/README.md) trước; các phần bên dưới là lịch sử hệ hai laptop/MOVE. Không dùng firmware Wi-Fi/test tự khởi động cũ cho app mặc định mới. `main.py` bổ sung các phần CAN protocol/shared state, QThreads, GUI và slave viewer; asset STEP nén ở cuối file. Giữ `--network-control`, `--uart-move` và các hợp đồng cũ. Trục 3D/kẹp cần hiệu chuẩn với robot; telemetry hiện là góc lệnh PWM, không phải cảm biến slave.
+
 **Cập nhật 27/10/2026:** đã bổ sung màn hình **3D + UART MOVE**, dùng HTML V4.1 người dùng cung cấp, thêm kẹp J7, bảy góc điều khiển và lệnh tám servo J0–J7 với J2=J1. Xem **mục 19** để tiếp nhận phần mới; các mốc 08–09/10 bên dưới là lịch sử bàn giao Master/Slave. Kết quả build/kiểm thử mới nhất xem đầu [VALIDATION.md](VALIDATION.md).
 
 - **Ngày lập tài liệu:** 09/10/2026.

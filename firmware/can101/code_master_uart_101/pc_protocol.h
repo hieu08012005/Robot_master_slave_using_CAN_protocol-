@@ -1,0 +1,15 @@
+#ifndef PC_PROTOCOL_H
+#define PC_PROTOCOL_H
+#include "protocol.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef enum { PC_HB, PC_START, PC_MOVE } pc_op_t;
+typedef enum { PC_ENCODER, PC_MANUAL, PC_AUTO } pc_mode_t;
+typedef struct { uint32_t boot,epoch,seq; pc_op_t op; pc_mode_t mode; pose_t pose; } pc_command_t;
+bool pc_parse(const char *line,pc_command_t *out);
+bool pc_newer(uint32_t seq,uint32_t last);
+#ifdef __cplusplus
+}
+#endif
+#endif

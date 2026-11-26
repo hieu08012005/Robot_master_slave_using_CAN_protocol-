@@ -1,0 +1,66 @@
+#include "../code_master_uart_101/code_master_uart_101.ino"
+#include "slave_state.h"
+#include <cassert>
+#include <iostream>
+uint32_t mockTime=0;FakeSerial Serial;FakeSPI SPI;
+static slave_state_t slave;
+static assembly_t assembly;
+static uint8_t accepted=0,hbSeqTest=0;
+static uint32_t pcSeq=0;
+static bool injectSensorError=false,statusEnabled=true;
+extern "C" bool platform_esp32_init(parallel_i2c_io_t*){return true;}
+extern "C" bool parallel_i2c_init(parallel_i2c_t*,const parallel_i2c_io_t*,uint8_t,uint32_t,uint32_t){return true;}
+extern "C" void as5600_read_all(parallel_i2c_t*,as5600_sample_t out[7]){
+    for(unsigned i=0;i<7;i++){out[i].raw=100;out[i].result=AS5600_OK;}
+    if(injectSensorError)out[2].result=AS5600_MAGNET_WEAK;
+}
+extern "C" const char *as5600_result_text(as5600_result_t){return "MAG_WEAK";}
+static std::string cmd(const std::string &op,uint32_t ep){
+    std::string p="C "+std::to_string(bootID)+" "+std::to_string(ep)+" "+std::to_string(++pcSeq)+" "+op;
+    unsigned crc=0;for(char c:p)crc^=(unsigned char)c;char tail[8];snprintf(tail,sizeof(tail),"*%02X\n",crc);
+    return "@"+p+tail;
+}
+static void status(){
+    can_frame f={};f.can_id=CAN_STATUS;f.can_dlc=8;
+    f.data[0]=1;f.data[1]=(uint8_t)slave.token;f.data[2]=(uint8_t)(slave.token>>8);
+    f.data[3]=slave.armed;f.data[4]=slave.reason;f.data[5]=accepted;f.data[7]=1;canbus.rx.push_back(f);
+    for(unsigned half=0;half<2;half++){
+        f={};f.can_id=half?CAN_ANGLES_B:CAN_ANGLES_A;f.can_dlc=8;f.data[0]=hbSeqTest;f.data[1]=(uint8_t)half;
+        for(unsigned i=0;i<4;i++)f.data[2+i]=(uint8_t)(int8_t)slave.current[half*4+i];
+        f.data[6]=(uint8_t)slave.token;f.data[7]=(uint8_t)(slave.token>>8);canbus.rx.push_back(f);
+    }
+    hbSeqTest++;
+}
+static void run(unsigned duration,bool heartbeat=false){
+    uint32_t end=mockTime+duration;
+    while(mockTime<end){
+        if(slave_watchdog(&slave,mockTime))assembly_reset(&assembly);
+        if(mockTime%100==0){if(statusEnabled)status();if(heartbeat)Serial.feed(cmd("HB",epoch));}
+        loop();
+        for(const auto &f:canbus.tx){
+            if(f.can_id==CAN_STOP){slave_lock(&slave,LOCK_STOP);slave.heartbeat_seen=false;assembly_reset(&assembly);}
+            else if(f.can_id==CAN_HEARTBEAT)slave_heartbeat(&slave,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],mockTime);
+            else if(f.can_id==CAN_MOVE){pose_t p;int n=assembly_feed(&assembly,f.data,f.can_dlc,slave.token,mockTime,&p);
+                if(n==1){assert(slave_accept_pose(&slave,&p,true,mockTime));accepted=assembly.sequence;}}
+        }
+        canbus.tx.clear();slave_step(&slave,mockTime);
+    }
+}
+int main(){
+    slave_init(&slave,99);assembly_reset(&assembly);setup();run(5000);
+    assert(!active() && !slave.armed && encoder.count==50); // boot never runs
+    auto start=cmd("START AUTO",epoch);Serial.feed(start);run(4500,true);
+    assert(active() && slave.armed && !homing);
+    auto oldEpoch=epoch;Serial.feed("!\n");run(200,true);
+    assert(!active() && epoch!=oldEpoch && !strcmp(firstCause,"USER_STOP"));
+    Serial.feed(start);run(1000,true);assert(!active()); // replayed START/heartbeat cannot rearm
+    Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());
+    run(600,false);assert(!active() && !strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT"));
+    run(700);assert(!strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT")); // Slave STOP cannot overwrite root cause
+    Serial.feed(cmd("START ENCODER",epoch));run(300,true);assert(active());
+    injectSensorError=true;run(40,true);assert(!active() && !strcmp(firstCause,"E3_MAG_WEAK"));
+    injectSensorError=false;run(300,true);assert(!active());
+    Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());
+    statusEnabled=false;run(700,true);assert(!active() && !strcmp(firstCause,"SLAVE_STATUS_TIMEOUT"));
+    std::cout<<"PASS: actual UART .ino boot lock, explicit START/HOME, real slave CAN, STOP/epoch replay, PC heartbeat, encoder first cause, CAN status timeout\n";
+}

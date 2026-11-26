@@ -1,5 +1,24 @@
 # Kết quả kiểm chứng
 
+## Cập nhật 26/11/2026 — app UART/CAN và slave STEP
+
+- `build.ps1` hoàn tất exit 0: **31/31 unittest**, source/frozen GUI UART-CAN, source/frozen native WebGL + loopback MOVE, source/frozen màn hình network cũ, frozen local Master/Slave. Test âm tính chiếm cổng UDP trả exit 1 đúng mong đợi. Các test mạng chạy có quyền loopback.
+- UART-CAN smoke dùng adapter giả: không TX khi mở COM, START thủ công, góc mới vào viewer slave, camera demo, STOP khóa và không phát lại MOVE. Không mở COM/camera vật lý. GUI đóng bất đồng bộ sau khi worker dừng.
+- Parser app kiểm tra XOR, schema, giới hạn, trạng thái cũ/trùng, đổi boot/epoch, START bị từ chối, STOP ưu tiên, hủy lệnh khi reconnect. Worker ghép khung UART bị chia nhỏ và gửi STOP khi ngắt.
+- C host tests mới `firmware/can101/tests_can101/run_pc_uart_tests.py` đạt, gồm parser UART nghiêm ngặt, thứ tự uint32, các góc đi qua bộ ghép CAN và `slave_state.c` thật; chia bước 1°/40 ms, STOP.
+- Harness C++ biên dịch **file `.ino` UART mới thật** với Arduino/SPI/sensor mocks: boot không chạy, START/HOME, CAN đi qua state machine slave thật, STOP/epoch chống phát lại, heartbeat PC >500 ms, lỗi encoder E3 giữ nguyên nguyên nhân đầu tiên, mất status CAN. Đây là mô phỏng phần mềm, không kiểm chứng timing/điện trên board.
+- Arduino CLI compile `code_master_uart_101` đạt trên ESP32 core **2.0.17**, FQBN ESP32S3 CDC disabled: **286629 byte flash / 19528 byte RAM**. Không upload. Uno/Wi-Fi master/test cũ không sửa trong đợt này.
+- STEP người dùng chuyển thành **423 mesh / 356707 tam giác**, nhúng offline. Native WebGL hiển thị được trong source và frozen app; ảnh smoke đã kiểm tra. Trục/chiều 3D dựng từ hình học, chưa hiệu chuẩn cơ khí; độ mở kẹp chỉ minh họa. Góc viewer là PWM command telemetry, không phải feedback đo servo.
+- Giữ nguyên HTML master nhúng của `--uart-move`; không sửa STEP/HTML nguồn. Không có firmware Wi-Fi/HTTP/WebSocket trong sketch UART mới.
+
+EXE mới: `E:\App_robot_6dof\dist\Robot6DOF.exe`, **168577949 byte**, SHA256:
+
+```
+3FB3D9FFB85647CE8C61126AB39876258848072ACDF783383096FC8CC30771AA
+```
+
+Chưa kiểm chứng: COM/camera USB thật, công suất/servo, độ êm thực tế, chiều/map từng khớp, độ chính xác trục CAD và độ mở kẹp. Xem [hướng dẫn chạy](HUONG_DAN_APP_UART_CAN.md); START bắt buộc, STOP/watchdog vẫn khóa, giữ HOME slave cũ.
+
 ## Cập nhật 27/10/2026 — 3D + UART MOVE
 
 Môi trường bổ sung: Windows x64, Python 3.10.6, PyQtWebEngine 5.15.7 / QtWebEngine-Qt5 5.15.2; giữ bộ PyQt5/OpenCV/numpy/pyserial/PyInstaller ở mốc cũ.

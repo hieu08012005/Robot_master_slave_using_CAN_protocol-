@@ -8,6 +8,8 @@ if (-not (Test-Path -LiteralPath $pythonExe)) {
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed; build stopped.' }
 & $pythonExe main.py --smoke-test
 if ($LASTEXITCODE -ne 0) { throw 'GUI smoke test failed; build stopped.' }
+& $pythonExe main.py --network-control --smoke-test
+if ($LASTEXITCODE -ne 0) { throw 'Legacy network GUI smoke test failed.' }
 & $pythonExe main.py --uart-move --smoke-test
 if ($LASTEXITCODE -ne 0) { throw '3D/MOVE source smoke test failed; build stopped.' }
 & $pythonExe -m PyInstaller --noconfirm --clean --onefile --noconsole --noupx --name Robot6DOF --collect-all cv2 --hidden-import serial.tools.list_ports_windows --hidden-import serial.urlhandler.protocol_loop main.py
@@ -16,6 +18,9 @@ $exePath = Join-Path $PSScriptRoot 'dist\Robot6DOF.exe'
 $check = Start-Process -FilePath $exePath -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
 if (-not $check.WaitForExit(30000)) { throw 'EXE smoke test timed out; inspect Robot6DOF logs.' }
 if ($check.ExitCode -ne 0) { throw 'EXE smoke test failed.' }
+$networkCheck = Start-Process -FilePath $exePath -ArgumentList @('--network-control','--smoke-test') -WindowStyle Hidden -PassThru
+if (-not $networkCheck.WaitForExit(30000)) { throw 'Legacy network EXE smoke test timed out.' }
+if ($networkCheck.ExitCode -ne 0) { throw 'Legacy network EXE smoke test failed.' }
 $moveCheck = Start-Process -FilePath $exePath -ArgumentList @('--uart-move','--smoke-test') -WindowStyle Hidden -PassThru
 if (-not $moveCheck.WaitForExit(30000)) { throw '3D/MOVE EXE smoke test timed out; inspect uart-move.log.' }
 if ($moveCheck.ExitCode -ne 0) { throw '3D/MOVE EXE smoke test failed.' }

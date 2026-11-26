@@ -1,0 +1,51 @@
+# ESP32-S3 UART101 — không Wi-Fi
+
+Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Giữ Uno `code_slave_101` bản chia bước 1°/40 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash lên Uno.
+
+Không tự chạy khi boot/kết nối: app phải gửi START có checksum, boot/session đúng. Sau START, về HOME, chờ telemetry góc lệnh 0 và giữ 3 giây; quá 15 giây thì khóa. Chế độ ENCODER lấy mốc sau boot 3 giây + 50 mẫu yên; MANUAL/AUTO không cần encoder tốt. AUTO từng khớp ±10°, kẹp ±5°. STOP hoặc lỗi giữ khóa tới START mới.
+
+Chân: MCP2515 CS10/MOSI11/SCK12/MISO13; AS5600 SDA20/21/47/48/45/0/35, SCL19. GPIO35 cần phù hợp loại bộ nhớ module. Giữ phần nguồn/chuyển mức từ hệ CAN đang hoạt động. Không đưa logic 5 V vào ESP32.
+
+## Giao thức UART v1
+
+ASCII, LF kết thúc, CR trước LF được bỏ qua. `@payload*XX\n`, XX là XOR của từng byte payload, 2 ký tự hex. Ví dụ dưới đây là mẫu cú pháp; phải tính checksum thật, không gửi chữ XX.
+
+```
+@C boot epoch seq START ENCODER*XX\n
+@C boot epoch seq START MANUAL*XX\n
+@C boot epoch seq START AUTO*XX\n
+@C boot epoch seq HB*XX\n
+@C boot epoch seq MOVE J0 J1 J2 J3 J4 J5 J6 J7 40*XX\n
+!
+```
+
+- Lấy boot/epoch hiện tại từ telemetry. Tất cả là uint32; seq tăng, so sánh vòng nửa miền. Boot sinh ngẫu nhiên khi khởi động; epoch đổi khi khóa hoặc STOP. Khung phiên cũ/seq trùng/lùi bị bỏ qua.
+- START chỉ nhận khi slave locked, status mới <300 ms, PWM/CAN tốt. ENCODER cần zero=50 và cảm biến tốt; các test không phụ thuộc encoder.
+- Byte **!** là STOP vô điều kiện, không cần checksum, có hiệu lực kể cả giữa khung. App phát `!\n`. Trong trạng thái LOCKED master tiếp tục phát STOP CAN mỗi 50 ms.
+- App gửi HB mỗi 100 ms khi đã yêu cầu START. Master khóa khi quá 500 ms không có HB hợp lệ. Chế độ MANUAL yêu cầu MOVE mới trong 500 ms sau HOME; chỉ giữ giá trị mới nhất, không hàng đợi chuyển động. MOVE không thay HB.
+- MOVE có 8 trường nguyên, J2=J1; giới hạn giống slave. Không gửi raw MOVE, NMEA DAT/HB/EMG hoặc START trần vào firmware này.
+- Dòng nhận tối đa 150 ký tự, checksum/số/giới hạn đều được kiểm tra. Khung hỏng không gia hạn watchdog.
+
+## Telemetry 10 Hz
+
+`@{JSON}*XX\n`, cùng XOR. Các log `[BOOT]`, `[START]`, `[HOME]`, `[UART]` là dòng text ngoài khung, không dùng làm tín hiệu cho phép chạy.
+
+| Trường | Ý nghĩa |
+|---|---|
+| v, kind | 1, "state" |
+| boot, epoch, t | Phiên boot, phiên điều khiển, millis uint32 |
+| ack, reply | seq lệnh hợp lệ cú pháp gần nhất; OK/REJECTED/STOPPED/IDLE. ack không xác nhận motor đã tới đích. |
+| state, source | LOCKED/STARTING/RUNNING; ENCODER/MANUAL/AUTO |
+| why | Nguyên nhân khóa đầu tiên; NONE sau START thành công |
+| can, err | Init MCP thành công; EFLG MCP2515 |
+| slave, pwm, armed, slaveReason | Status slave mới <500 ms; PWM OK; đang cho phép bước; lý do slave khóa |
+| zero, home | Số mẫu zero /50; đang về hoặc giữ HOME |
+| valid[7], raw[7] | AS5600 0=OK,1=I2C_ERR,2=NO_MAG,3=MAG_WEAK,4=MAG_STRONG; raw 0…4095 |
+| target[8] | Góc đích robotAngle, J2=J1 |
+| angles[8], anglesFresh | Góc lệnh PWM hiện tại Uno báo về, J2=J1; cặp telemetry mới <500 ms |
+
+Các góc slave không phải phản hồi cảm biến vị trí thực. STOP giữ lệnh PWM cuối, không cắt nguồn. HOME lần bật PWM đầu không biết tư thế cơ khí thực; đặt slave gần HOME trước START.
+
+CAN giữ nguyên ID/protocol slave: STOP080, HB100, MOVE200 phân mảnh+CRC16, status300, angles301/302. `can_io.h` dùng one-shot TX, bỏ lệnh chờ khi STOP; không tự phát lại chuyển động sau lỗi.
+
+Module: `pc_protocol.c/h` parser UART; `test_master.c/h` session/CAN và profile; `master_control.c/h` zero/map encoder; `as5600.c/h`, `soft_i2c_parallel.c/h`, `platform_esp32.c/h` đọc 7 cảm biến; `.ino` điều phối. Chỉnh hướng/tỉ lệ encoder ở `app_config.h`. `test_config.h` chứa timing/profile; `network_config.h` chỉ còn chân SPI, tên giữ để tương thích wrapper, không có Wi-Fi.

@@ -1,8 +1,12 @@
-# Robot 6-DOF — 3D + UART MOVE / Master–Slave
+# Robot 6-DOF — app UART/CAN, camera USB và mô hình slave
+
+**Bản hiện tại 26/11/2026:** bấm đúp `dist/Robot6DOF.exe` mở app điều khiển **ESP32-S3 qua USB-UART**, không dùng Wi-Fi ESP32. Chọn COM, xem log, START/STOP, test slave thủ công/tự động, camera USB tại laptop và mô hình slave từ STEP. **Kết nối không tự chạy; phải START.** Dùng firmware mới [code_master_uart_101](firmware/can101/code_master_uart_101/README.md) và giữ Uno `code_slave_101` chia bước 1°/40 ms. Xem [hướng dẫn vận hành mới](HUONG_DAN_APP_UART_CAN.md) trước khi nạp/chạy.
+
+Mô hình STEP thể hiện góc lệnh PWM slave báo về, không phải góc đo thực; trục/chiều 3D và kẹp chưa hiệu chuẩn cơ khí. App giữ nguyên màn hình MOVE cũ qua `--uart-move`; màn hình NMEA/UDP hai laptop cũ mở bằng `--network-control`. Các mục lịch sử bên dưới mô tả các chế độ riêng đó.
 
 **CAN robot 25/11/2026:** [Hướng dẫn chạy](firmware/can101/HUONG_DAN_CHAY_CAN101.md): chia bước tay/kẹp 1°/40 ms, tự bắt đầu một lần sau điều kiện chờ, giữ HOME cũ; STOP/lỗi vẫn khóa tới START/PREPARE mới. Bản test góc và bản encoder đều đã cập nhật; không đổi ứng dụng Windows.
 
-Ứng dụng Windows dùng **PyQt5**, UART **115200 / 8N1**, điều khiển **UDP 50 Hz** và video **JPEG qua UDP**. Cả hai laptop chạy cùng một `Robot6DOF.exe`, chọn chế độ Master hoặc Slave. Kết nối hai máy bằng IPv4 Tailscale; cũng hỗ trợ IPv4 LAN.
+Ứng dụng Windows dùng **PyQt5**, UART **115200 / 8N1**. Riêng chế độ cũ `--network-control` dùng điều khiển **UDP 50 Hz** và video **JPEG qua UDP**, hai laptop chọn Master hoặc Slave qua IPv4 Tailscale/LAN. Chế độ UART/CAN mặc định mới chỉ cần một laptop và camera cục bộ.
 
 Mã ứng dụng nằm trong **một file `main.py`**, chia thành các phần có trách nhiệm rõ ràng. Thư mục `tests/` chỉ chứa kiểm thử, không cần đưa lên máy chạy `.exe`.
 
@@ -34,7 +38,7 @@ Luồng đo này là văn bản cho Serial Monitor, chưa phải dữ liệu NME
 
 ## Điều khiển trực tiếp 3D + UART MOVE — bổ sung 27/10/2026
 
-**Bấm đúp [uart_move.cmd](uart_move.cmd)** để mở màn hình điều khiển mới. Cũng có thể mở EXE thường rồi bấm **3D + UART MOVE**, hoặc chạy:
+**Bấm đúp [uart_move.cmd](uart_move.cmd)** để mở màn hình điều khiển MOVE riêng. Cũng có thể mở màn hình cũ bằng `--network-control` rồi bấm **3D + UART MOVE**, hoặc chạy:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py --uart-move

@@ -1,0 +1,37 @@
+#include "pc_protocol.h"
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <ctype.h>
+static int hex(char c){if(c>='0'&&c<='9')return c-'0';if(c>='A'&&c<='F')return c-'A'+10;return -1;}
+static bool number(char **p,uint32_t *n){
+    if(!isdigit((unsigned char)**p))return false;
+    errno=0;char *end;unsigned long v=strtoul(*p,&end,10);
+    if(errno || v>UINT32_MAX || *end!=' ')return false;
+    *n=(uint32_t)v;*p=end+1;return true;
+}
+bool pc_newer(uint32_t seq,uint32_t last){uint32_t d=seq-last;return d && d<0x80000000U;}
+bool pc_parse(const char *line,pc_command_t *out){
+    size_t len=strlen(line);if(len<8 || len>150 || line[0]!='@' || line[len-3]!='*')return false;
+    int a=hex(line[len-2]),b=hex(line[len-1]);if(a<0||b<0)return false;
+    uint8_t crc=0;for(size_t i=1;i<len-3;i++)crc^=(uint8_t)line[i];
+    if(crc!=(uint8_t)(a*16+b))return false;
+    char data[151];memcpy(data,line+1,len-4);data[len-4]=0;
+    char *p=data;if(strncmp(p,"C ",2))return false;p+=2;
+    memset(out,0,sizeof(*out));
+    if(!number(&p,&out->boot)||!number(&p,&out->epoch)||!number(&p,&out->seq))return false;
+    if(!strcmp(p,"HB")){out->op=PC_HB;return true;}
+    if(!strncmp(p,"START ",6)){
+        out->op=PC_START;p+=6;
+        if(!strcmp(p,"ENCODER"))out->mode=PC_ENCODER;
+        else if(!strcmp(p,"MANUAL"))out->mode=PC_MANUAL;
+        else if(!strcmp(p,"AUTO"))out->mode=PC_AUTO;
+        else return false;
+        return true;
+    }
+    if(!strncmp(p,"MOVE ",5)){
+        size_t n=strlen(p);if(n+1>=TEXT_CAP)return false;
+        p[n]='\n';out->op=PC_MOVE;return pose_parse((uint8_t*)p,n+1,&out->pose);
+    }
+    return false;
+}
