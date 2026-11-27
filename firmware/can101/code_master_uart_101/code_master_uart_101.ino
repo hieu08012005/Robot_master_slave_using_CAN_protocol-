@@ -121,6 +121,12 @@ void loop(){
                 if(test_master_status(&linkState,f.data,now)){
                     if(oldStatus && oldToken!=linkState.token){hasAngles=false;halfAngles=false;}
                     if(wasActive && !active()){
+                        if(oldToken!=linkState.token && Serial.availableForWrite()>=128){
+                            Serial.printf("[SLAVE SESSION] %u -> %u reason=%u CAN=0x%02X PWM=%u\n",
+                                (unsigned)oldToken,(unsigned)linkState.token,
+                                (unsigned)linkState.slave_reason,(unsigned)linkState.slave_error,
+                                (unsigned)linkState.pwm_ok);
+                        }
                         const char *why=linkState.reason==TEST_SESSION_CHANGED?"SLAVE_SESSION_CHANGED":
                             linkState.slave_error?"SLAVE_CAN_ERROR":!linkState.pwm_ok?"SLAVE_PWM_ERROR":"SLAVE_LOCKED";
                         trip(why,true);

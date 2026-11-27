@@ -1,5 +1,21 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+## Sửa dừng khi hết HOME — 27/11/2026
+
+Đã xác định lỗi cấu hình I²C trong source: `pwm.begin()` gọi `Adafruit_I2CDevice::begin()` rồi `Wire.begin()`, đưa Uno AVR trở về100 kHz sau lệnh400 kHz trước đó. Bản sửa đặt400 kHz sau `pwm.begin()`. Slave ghi tối đa một kênh PWM mỗi vòng lặp theo lượt, đọc CAN và kiểm tra STOP/watchdog giữa các giao dịch. Giá trị PWM trùng được bỏ qua. Các góc lệnh S-curve vẫn cập nhật mỗi15 ms. Telemetry lấy góc của kênh đã được xuất PWM. Khi khóa, hủy mask chờ và giữ góc lệnh cuối của từng kênh đã xuất.
+
+Lịch ghi nhiều kênh liên tiếp ở bản trước có nguy cơ làm tràn hai bộ đệm RX của MCP2515 khi master gửi các mảnh MOVE cách1 ms. Đây là lỗi phần mềm đã sửa, phù hợp với lỗi xuất hiện lúc bắt đầu chuyển động nhiều trục. Log `SLAVE_SESSION_CHANGED` đơn lẻ chưa chứng minh nguyên nhân xảy ra trên board người dùng.
+
+Nạp lại Uno bằng sketch ở thư mục này. Có thể nạp thêm master `code_master_uart_101` mới để nhận dòng chẩn đoán ngay trong log app khi đổi phiên. Ví dụ sau chỉ minh họa cấu trúc:
+
+```text
+[SLAVE SESSION] 20 -> 21 reason=4 CAN=0x00 PWM=1
+```
+
+Uno có log nguyên nhân khóa đầu tiên `[LOCK] reason=4 token=21 CAN=0x40 PWM=1`. Mãreason1 là khởi động,2 STOP,3 watchdog,4 CAN/ghép gói MOVE,5 cảm biến,6 PWM. `CAN=0x40` trên Uno chỉ cờ tràn RX0 ở thời điểm khóa. Status sau đó có thể đã xóa cờ này nên master thấy `CAN=0x00`. Uno phát log khi đủ chỗ UART, master cũng tránh chặn UART nếu đang nghẽn. Sau lỗi vẫn cần START thủ công đúng phiên.
+
+Đã build Uno dùng15408 byte flash và854 byte RAM tĩnh. Test sketch Uno thật với phần cứng giả lập kiểm tra thư viện PWM đặt lại bus100 kHz, cấu hình được phục hồi400 kHz, tối đa một giao dịch mỗi vòng, STOP tới giữa hai lần ghi, hủy phần chờ khi CAN/PWM lỗi và log nguyên nhân đầu. Chưa đo tín hiệu CAN/I²C hoặc nguồn trên robot thật.
+
 ## S-curve bậc 5 — 27/11/2026
 
 Nạp lại `code_slave_101.ino` cho Uno để dùng nội suy mới. Chỉnh `SPEED_SCALE` trong `slave_config.h`, mặc định `1.5f`. Ví dụ `1.0f` cho thời gian danh nghĩa gốc, `0.5f` chậm hơn và `2.0f` nhanh hơn. Khoảng hợp lệ là 0,05…10, cấu hình ngoài khoảng này dùng 1,0. Mỗi lần chỉnh cần biên dịch và nạp lại Uno.

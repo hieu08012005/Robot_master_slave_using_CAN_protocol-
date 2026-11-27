@@ -16,6 +16,10 @@ bool canOK=false,pwmOK=false;
 uint32_t statusAt=0,telemetryAt=0,canDiagnosticAt=0;
 uint8_t telemetryPhase=0,telemetrySequence=0,lastMoveSequence=0;
 int16_t telemetryPose[8];
+uint8_t pendingPWM=0,nextPWM=0,lastCanErrors=0,lockLogReason=0,lockLogErrors=0;
+uint16_t lastPulse[8]={},lockLogToken=0;
+float outputPosition[8]={};
+bool lockLogPending=false;
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
 const int16_t minimum[8]={3,60,40,40,9,5,8,8};
@@ -62,11 +66,30 @@ bool writeJoint(uint8_t i){
     angle=constrain(angle,(float)minimum[i],(float)maximum[i]);
     angle=constrain(angle,0.0f,180.0f);
     uint16_t pulse=(uint16_t)(150.0f+(angle/180.0f)*310.0f+0.5f);
-    return pwm.setPWM(i,0,pulse)==0;
+    // Fractional S-curve updates often map to the same PCA9685 duty cycle.
+    if(pulse!=lastPulse[i]){
+        if(pwm.setPWM(i,0,pulse)!=0)return false;
+        lastPulse[i]=pulse;
+    }
+    outputPosition[i]=state.position[i];
+    return true;
 }
-void saveLock(){EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();}
+void cancelPendingPWM(){
+    pendingPWM=0;
+    for(uint8_t i=0;i<8;i++){
+        state.position[i]=outputPosition[i];
+        state.current[i]=(int16_t)(outputPosition[i]+(outputPosition[i]<0?-0.5f:0.5f));
+        state.target.angle[i]=state.current[i];
+    }
+}
+void saveLock(){
+    cancelPendingPWM();
+    lockLogReason=state.reason;lockLogToken=state.token;lockLogErrors=lastCanErrors;lockLogPending=true;
+    EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();
+}
 void stopRobot(uint8_t why){
     if(slave_lock(&state,why))saveLock();
+    else cancelPendingPWM();
     state.heartbeat_seen=false; // A STOP received while already locked also revokes readiness.
     assembly_reset(&assembly);
 }
@@ -81,6 +104,8 @@ void setup(){
     slave_init(&state,token);assembly_reset(&assembly);
     Wire.begin();Wire.setClock(400000);Wire.setWireTimeout(3000,true);
     pwmOK=pwm.begin();
+    // Adafruit_I2CDevice::begin() calls Wire.begin(), resetting AVR to100kHz.
+    Wire.setClock(400000);
     if(pwmOK){pwm.setOscillatorFrequency(27000000);pwm.setPWMFreq(50);
         for(uint8_t i=0;i<8;i++)if(!writeJoint(i))pwmOK=false;
     }
@@ -99,6 +124,7 @@ void loop(){
     if(!stopContactOK())stopRobot(LOCK_STOP);
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
+    lastCanErrors=errors;
     if(errors){stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
     if(slave_watchdog(&state,now))saveLock();
     // Drain a bounded batch before stepping motors. STOP always latches.
@@ -120,9 +146,16 @@ void loop(){
             }
         }
     }
-    uint8_t changes=slave_step(&state,now);
-    for(uint8_t i=0;i<8;i++)if(changes&(1U<<i)){
+    pendingPWM|=slave_step(&state,millis());
+    // Service CAN/STOP/watchdog again between I2C transactions. A MOVE arrives
+    // in1ms fragments; the MCP2515 has only two receive buffers.
+    for(uint8_t offset=0;state.armed && offset<8;offset++){
+        uint8_t i=(nextPWM+offset)&7U;
+        if(!(pendingPWM&(1U<<i)))continue;
+        pendingPWM&=(uint8_t)~(1U<<i);
+        nextPWM=(i+1)&7U;
         if(!writeJoint(i)){pwmOK=false;digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);break;}
+        break;
     }
     if(canOK && (uint32_t)(now-statusAt)>=100){
         uint8_t d[8]={PROTOCOL_VERSION,(uint8_t)state.token,(uint8_t)(state.token>>8),
@@ -130,13 +163,23 @@ void loop(){
         if(canbus.send(CAN_STATUS,d,8))statusAt=now;
     }else if(canOK && (uint32_t)(now-telemetryAt)>=20){
         uint8_t d[8]={};d[0]=telemetrySequence;d[1]=telemetryPhase;
-        if(telemetryPhase==0)memcpy(telemetryPose,state.current,sizeof(telemetryPose));
+        if(telemetryPhase==0){
+            for(uint8_t i=0;i<8;i++)telemetryPose[i]=(int16_t)(outputPosition[i]+(outputPosition[i]<0?-0.5f:0.5f));
+        }
         uint8_t start=telemetryPhase*4;
         for(uint8_t i=0;i<4;i++)d[2+i]=(uint8_t)(int8_t)telemetryPose[start+i];
         d[6]=(uint8_t)state.token;d[7]=(uint8_t)(state.token>>8);
         if(canbus.send(telemetryPhase?CAN_ANGLES_B:CAN_ANGLES_A,d,8)){
             telemetryAt=now;telemetryPhase^=1;if(!telemetryPhase)telemetrySequence++;
         }
+    }
+    // Emit a compact first-lock snapshot only when it fits the UART TX buffer.
+    if(lockLogPending && Serial.availableForWrite()>=48){
+        Serial.print(F("[LOCK] reason="));Serial.print(lockLogReason);
+        Serial.print(F(" token="));Serial.print(lockLogToken);
+        Serial.print(F(" CAN=0x"));printHexByte(lockLogErrors);
+        Serial.print(F(" PWM="));Serial.println(pwmOK?1:0);
+        lockLogPending=false;
     }
     wdt_reset();
 }

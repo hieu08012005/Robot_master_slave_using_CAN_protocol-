@@ -84,6 +84,16 @@ int main(){
     std::cout<<"Encoder +30 deg, worst of two phases: first PWM step="<<worstFirst
              <<" ms; target reached="<<worstReach<<" ms"<<std::endl;
     assert(worstFirst<=120 && worstReach<=750);
+    // A slave fault stays latched and exposes its status cause in the UART log.
+    assert(slave_lock(&slave,LOCK_CAN));status();run(2,true);
+    assert(!active() && !strcmp(firstCause,"SLAVE_SESSION_CHANGED"));
+    bool sawSessionReason=false;
+    for(const auto &line:Serial.lines)
+        if(line.find("[SLAVE SESSION]")!=std::string::npos && line.find("reason=4")!=std::string::npos)sawSessionReason=true;
+    assert(sawSessionReason);
+    run(300,true);assert(!active());
+    Serial.feed(cmd("START ENCODER",epoch));run(4200,true);
+    assert(active() && !homing && slave.armed);
     injectSensorError=true;run(40,true);assert(!active() && !strcmp(firstCause,"E3_MAG_WEAK"));
     injectSensorError=false;run(300,true);assert(!active());
     Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());

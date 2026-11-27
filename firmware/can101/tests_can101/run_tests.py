@@ -22,6 +22,18 @@ for scale in ('0.75', '1.0', '1.5', '3.0'):
         str(Path(__file__).with_name('test_scurve.c')),str(slave/'protocol.c'),
         str(slave/'slave_state.c'),'-lm','-o',str(curve_exe)],check=True)
     subprocess.run([str(curve_exe)],check=True)
+slave_objects=[]
+for name in ('protocol.c','slave_state.c'):
+    obj=build/('slave_sketch_'+name+'.o')
+    subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-I',str(slave),
+        '-c',str(slave/name),'-o',str(obj)],check=True)
+    slave_objects.append(str(obj))
+sketch_exe=build/'slave_sketch.exe'
+subprocess.run([shutil.which('g++'),'-std=c++17','-Wall','-Wextra','-Werror',
+    '-I',str(Path(__file__).with_name('slave_mock')),'-I',str(slave),
+    str(Path(__file__).with_name('test_slave_sketch.cpp')),*slave_objects,
+    '-o',str(sketch_exe)],check=True)
+subprocess.run([str(sketch_exe)],check=True)
 bus_exe=build/'bus_tests.exe'
 subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(master),
     str(Path(__file__).with_name('test_bus7.c')),str(master/'soft_i2c_parallel.c'),str(master/'as5600.c'),'-o',str(bus_exe)],check=True)
