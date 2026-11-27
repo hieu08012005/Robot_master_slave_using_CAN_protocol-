@@ -15,6 +15,13 @@ assert gcc, 'GCC required'
 subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(slave),'-I',str(master),
     str(Path(__file__).with_name('test_can.c')),str(slave/'protocol.c'),str(slave/'slave_state.c'),str(master/'master_control.c'),'-lm','-o',str(exe)],check=True)
 subprocess.run([str(exe)],check=True)
+for scale in ('0.75', '1.0', '1.5', '3.0'):
+    curve_exe=build/('scurve_'+scale+'.exe')
+    subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic',
+        '-DSPEED_SCALE='+scale+'f','-I',str(slave),
+        str(Path(__file__).with_name('test_scurve.c')),str(slave/'protocol.c'),
+        str(slave/'slave_state.c'),'-lm','-o',str(curve_exe)],check=True)
+    subprocess.run([str(curve_exe)],check=True)
 bus_exe=build/'bus_tests.exe'
 subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(master),
     str(Path(__file__).with_name('test_bus7.c')),str(master/'soft_i2c_parallel.c'),str(master/'as5600.c'),'-o',str(bus_exe)],check=True)

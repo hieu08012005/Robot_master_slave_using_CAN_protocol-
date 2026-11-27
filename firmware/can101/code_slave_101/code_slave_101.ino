@@ -58,9 +58,10 @@ bool stopContactOK(){
 }
 
 bool writeJoint(uint8_t i){
-    int angle=constrain(zeroAngle[i]+direction[i]*state.current[i],minimum[i],maximum[i]);
-    angle=constrain(angle,0,180);
-    uint16_t pulse=(uint16_t)map(angle,0,180,150,460);
+    float angle=zeroAngle[i]+direction[i]*state.position[i];
+    angle=constrain(angle,(float)minimum[i],(float)maximum[i]);
+    angle=constrain(angle,0.0f,180.0f);
+    uint16_t pulse=(uint16_t)(150.0f+(angle/180.0f)*310.0f+0.5f);
     return pwm.setPWM(i,0,pulse)==0;
 }
 void saveLock(){EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();}

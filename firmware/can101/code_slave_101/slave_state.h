@@ -8,6 +8,11 @@ typedef enum { LOCK_BOOT=1, LOCK_STOP, LOCK_TIMEOUT, LOCK_CAN, LOCK_SENSOR, LOCK
 typedef struct {
     pose_t target;
     int16_t current[8];
+    /* Fractional PWM commands; current[] is the rounded legacy telemetry. */
+    float position[8], start[8];
+    int16_t segment_goal[8];
+    uint32_t duration_ms, elapsed_ms;
+    uint8_t phase; /* 0 idle, 1 synchronized arm, 2 gripper */
     uint16_t token;
     bool armed, heartbeat_seen;
     uint8_t reason,hb_seq;

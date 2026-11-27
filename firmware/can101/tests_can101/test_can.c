@@ -55,15 +55,16 @@ static void safety_tests(void){
     assert(!slave_arm(&s,true,0));assert(!slave_pose(&s,&p,0));
     assert(!slave_heartbeat(&s,9,1,0));assert(slave_heartbeat(&s,10,1,0));
     assert(!slave_arm(&s,false,0));assert(slave_arm(&s,true,0));
-    assert(slave_pose(&s,&p,0));assert(s.target.delay_ms==20);assert(slave_step(&s,19)==0);
-    assert(slave_step(&s,20)==0x7f && s.current[0]==1 && s.current[7]==0);
+    assert(slave_pose(&s,&p,0));assert(s.target.delay_ms==20);assert(slave_step(&s,14)==0);
+    assert(slave_step(&s,15)==0x7f && s.position[0]>0 && s.position[7]==0);
+    float stopped=s.position[0];
     assert(slave_lock(&s,LOCK_STOP));assert(s.token==11);
-    assert(slave_step(&s,50)==0 && s.current[0]==1 && s.current[7]==0);
-    assert(s.target.angle[0]==1 && s.target.angle[7]==0);
+    assert(slave_step(&s,50)==0 && s.position[0]==stopped && s.current[7]==0);
+    assert(s.target.angle[0]==s.current[0] && s.target.angle[7]==0);
     assert(!slave_pose(&s,&p,20));assert(!slave_heartbeat(&s,10,2,20));
     assert(slave_heartbeat(&s,11,0,20));assert(!s.armed); // HB cannot rearm
     assert(!slave_heartbeat(&s,11,0,100));assert(s.heartbeat_at==20);
-    assert(slave_arm(&s,true,100));assert(s.target.angle[0]==1); // cancel old goal
+    assert(slave_arm(&s,true,100));assert(s.target.angle[0]==s.current[0]); // cancel old goal
     assert(slave_watchdog(&s,601));assert(!s.armed && s.reason==LOCK_TIMEOUT);
     assert(slave_heartbeat(&s,s.token,1,700));assert(slave_arm(&s,true,700));
     // Heartbeats alone cannot keep motion permission alive.
@@ -71,10 +72,10 @@ static void safety_tests(void){
     assert(slave_watchdog(&s,1201));
     assert(slave_heartbeat(&s,s.token,100,1300));assert(slave_arm(&s,true,1300));
     p.angle[0]=-5;assert(slave_pose(&s,&p,1300));
-    slave_step(&s,1340);assert(s.current[0]==0); // newest target replaces old
-    for(uint32_t now=1380;now<=1700;now+=40)slave_step(&s,now);
+    slave_step(&s,1315);assert(s.position[0]<stopped);
+    for(uint32_t now=1330;now<=1700;now+=15)slave_step(&s,now);
     assert(s.current[0]==-5 && s.current[7]>0 && s.current[7]<20); // gripper ramps after arm
-    for(uint32_t now=1740;now<=2540;now+=40)slave_step(&s,now);
+    for(uint32_t now=1715;now<=2540;now+=15)slave_step(&s,now);
     assert(s.current[7]==20);
     s.heartbeat_at=s.move_at=0xfffffff0U;assert(!slave_watchdog(&s,20));
     assert(slave_watchdog(&s,600));
@@ -92,7 +93,7 @@ static void auto_can_tests(void){
     assert(slave_heartbeat(&s,42,2,302));
     assert(slave_accept_pose(&s,&p,true,302) && s.armed);
     assert(s.target.angle[0]==10 && s.move_at==302);
-    (void)slave_step(&s,342);assert(s.current[0]==1);
+    (void)slave_step(&s,342);assert(s.position[0]>0 && s.position[0]<1);
     assert(slave_lock(&s,LOCK_STOP) && s.token==43);
     assert(!slave_accept_pose(&s,&p,true,323) && !s.armed);
     assert(!slave_heartbeat(&s,42,3,323));
@@ -114,28 +115,27 @@ static void calibration_tests(void){
     s[6].result=AS5600_OK;master_sample(&m,s,1040);assert(m.mode==MASTER_FAULT);
     assert(master_rearm(&m,s,1040));assert(m.zero[6]==4090);
 }
-static void slow_motion_tests(void){
+static void smooth_motion_tests(void){
     for(unsigned requested=5;requested<=40;requested+=35){
     slave_state_t s;slave_init(&s,1);
     pose_t p={{5,5,5,-5,5,-5,5,5},requested};
-    unsigned interval=requested<20?20:requested;
     uint32_t base=UINT32_MAX-100U;
     assert(slave_heartbeat(&s,1,0,base));assert(slave_accept_pose(&s,&p,true,base));
-    unsigned moved=0;
-    for(uint32_t dt=1;dt<=450;dt++){
+    for(uint32_t dt=1;dt<=1000;dt++){
         // Frequent newest targets must not reset or accelerate the step timer.
         if(dt%10==0)assert(slave_pose(&s,&p,base+dt));
-        int16_t before[8];memcpy(before,s.current,sizeof(before));
+        float before[8];memcpy(before,s.position,sizeof(before));
         uint8_t change=slave_step(&s,base+dt);
-        if(change){assert(dt%interval==0);moved++;}
-        for(unsigned j=0;j<8;j++)assert(s.current[j]-before[j]>=-1 && s.current[j]-before[j]<=1);
-        assert(s.current[1]==s.current[2]);
-        if(dt<5*interval)assert(s.current[7]==0);
+        if(change)assert((uint32_t)(s.step_at-base)==dt);
+        for(unsigned j=0;j<8;j++)assert(s.position[j]-before[j]>=-1.0f && s.position[j]-before[j]<=1.0f);
+        assert(s.position[1]==s.position[2]);
+        if(s.phase==1)assert(s.position[7]==0);
     }
-    assert(moved==9 && !memcmp(s.current,p.angle,sizeof(s.current)));
-    p.angle[7]=-5;assert(slave_pose(&s,&p,base+450));
-    slave_step(&s,base+1000);assert(s.current[7]==4); // No catch-up burst after stall.
-    slave_lock(&s,LOCK_STOP);slave_step(&s,base+2000);assert(s.current[7]==4);
+    assert(!memcmp(s.current,p.angle,sizeof(s.current)));
+    p.angle[7]=-5;assert(slave_pose(&s,&p,base+1000));
+    slave_step(&s,base+2000);assert(s.position[7]>4.0f && s.position[7]<5.0f); // One tick after stall.
+    float stopped=s.position[7];
+    slave_lock(&s,LOCK_STOP);slave_step(&s,base+3000);assert(s.position[7]==stopped);
     }
 }
 static void startup_tests(void){
@@ -155,4 +155,4 @@ static void startup_tests(void){
     assert(!startup_gate_tick(&g,true,UINT32_MAX-1000U,3000));
     assert(startup_gate_tick(&g,true,1999,3000));
 }
-int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();slow_motion_tests();startup_tests();puts("PASS: protocol/calibration/STOP/watchdog, 20ms floor and 40ms arm+gripper ramp, newest target, one-shot boot auto-start and wrap");}
+int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();smooth_motion_tests();startup_tests();puts("PASS: protocol/calibration/STOP/watchdog, quintic arm+gripper, newest target, one-shot boot auto-start and wrap");}

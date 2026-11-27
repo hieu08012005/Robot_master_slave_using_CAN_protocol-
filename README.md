@@ -304,6 +304,10 @@ Nếu cần chẩn đoán bản đóng gói, build tạm bản có console:
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --console --noupx --name Robot6DOF-debug --collect-all cv2 --hidden-import serial.tools.list_ports_windows --hidden-import serial.urlhandler.protocol_loop main.py
 ```
 
+## Slave CAN với S-curve
+
+Firmware Uno `firmware/can101/code_slave_101` dùng nội suy S-curve bậc5 từ27/11/2026. Chỉnh `SPEED_SCALE` trong `slave_config.h` rồi nạp lại Uno, mặc định `1.5f`. Tay tăng tốc và hãm theo đường cong, kẹp chạy sau tay. Một đoạn đang chạy hoàn thành trước khi lấy đích mới nhất, vì vậy bám encoder liên tục có thêm độ trễ theo chiều dài đoạn. STOP và watchdog500 ms vẫn được xử lý trong lúc nội suy. Xem công thức thời gian, cách nhận đích và kết quả kiểm thử trong [hướng dẫn slave](firmware/can101/code_slave_101/README.md).
+
 ## 9. GitHub
 
 Repo: **private** [hieu08012005/robot-6dof-controller](https://github.com/hieu08012005/robot-6dof-controller). Mã nguồn, requirements, tài liệu, script build và test được commit; `.venv`, `dist`, `build`, file log và thông tin xác thực được ignore. File `.exe` được tạo tại máy này, không commit binary lớn vào Git.

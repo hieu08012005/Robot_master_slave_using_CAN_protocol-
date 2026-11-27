@@ -1,10 +1,13 @@
 #include "slave_state.h"
 #include "slave_config.h"
 #include <string.h>
+static bool arm_at_target(const slave_state_t *s);
+static void begin_segment(slave_state_t *s,uint32_t now);
 void slave_init(slave_state_t *s,uint16_t token){memset(s,0,sizeof(*s));s->token=token;s->reason=LOCK_BOOT;s->target.delay_ms=20;}
 bool slave_lock(slave_state_t *s,uint8_t reason){
     bool changed=s->armed;s->armed=false;s->reason=reason;
     memcpy(s->target.angle,s->current,sizeof(s->current));
+    s->phase=0;s->elapsed_ms=0;
     if(changed){s->token++;s->heartbeat_seen=false;}
     return changed;
 }
@@ -21,6 +24,9 @@ bool slave_pose(slave_state_t *s,const pose_t *p,uint32_t now){
     if(!s->armed || !pose_valid(p))return false;
     s->target=*p;
     if(s->target.delay_ms<SLAVE_MIN_STEP_MS)s->target.delay_ms=SLAVE_MIN_STEP_MS;
+    /* A new arm goal pauses a gripper stroke before starting the arm. */
+    if(s->phase==2 && !arm_at_target(s))s->phase=0;
+    if(!s->phase)begin_segment(s,now);
     s->move_at=now;return true;
 }
 bool slave_accept_pose(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now){
@@ -33,17 +39,60 @@ bool slave_watchdog(slave_state_t *s,uint32_t now){
     if(s->armed && ((uint32_t)(now-s->heartbeat_at)>CONTROL_TIMEOUT_MS || (uint32_t)(now-s->move_at)>CONTROL_TIMEOUT_MS))return slave_lock(s,LOCK_TIMEOUT);
     return false;
 }
+static float magnitude(float value){return value<0.0f?-value:value;}
+
+static bool arm_at_target(const slave_state_t *s){
+    for(uint8_t i=0;i<7;i++)
+        if(magnitude(s->position[i]-(float)s->target.angle[i])>0.001f)return false;
+    return true;
+}
+
+static void begin_segment(slave_state_t *s,uint32_t now){
+    s->phase=arm_at_target(s)?2:1;
+    float max_delta=0.0f;
+    for(uint8_t i=0;i<8;i++){
+        s->start[i]=s->position[i];
+        s->segment_goal[i]=s->target.angle[i];
+        if((s->phase==1 && i<7) || (s->phase==2 && i==7)){
+            float delta=magnitude(s->position[i]-(float)s->segment_goal[i]);
+            if(delta>max_delta)max_delta=delta;
+        }
+    }
+    if(max_delta<=0.001f){s->phase=0;return;}
+    float scale=SPEED_SCALE;
+    if(!(scale>=0.05f && scale<=10.0f))scale=1.0f;
+    float duration=max_delta*(float)s->target.delay_ms/scale;
+    s->duration_ms=(uint32_t)duration;
+    if((float)s->duration_ms<duration)s->duration_ms++;
+    if(s->duration_ms<SLAVE_MIN_DURATION_MS)s->duration_ms=SLAVE_MIN_DURATION_MS;
+    s->elapsed_ms=0;s->step_at=now;
+}
+
 uint8_t slave_step(slave_state_t *s,uint32_t now){
-    if(!s->armed || (uint32_t)(now-s->step_at)<s->target.delay_ms)return 0;
-    s->step_at=now;uint8_t changed=0;bool moving=false;
-    for(uint8_t i=0;i<7;i++){
-        if(s->current[i]<s->target.angle[i]){s->current[i]++;changed|=(uint8_t)(1U<<i);}
-        else if(s->current[i]>s->target.angle[i]){s->current[i]--;changed|=(uint8_t)(1U<<i);}
-        if(s->current[i]!=s->target.angle[i])moving=true;
+    if(!s->armed)return 0;
+    /* Finish the active curve, then take only the latest mailbox value.
+     * Repeated CAN poses/heartbeats must never restart the easing clock. */
+    if(!s->phase){begin_segment(s,now);return 0;}
+    if((uint32_t)(now-s->step_at)<SLAVE_UPDATE_INTERVAL_MS)return 0;
+    s->step_at=now;
+    /* A delayed loop advances one tick, never a burst after stalled I/O. */
+    uint32_t remaining=s->duration_ms-s->elapsed_ms;
+    s->elapsed_ms+=remaining<SLAVE_UPDATE_INTERVAL_MS?remaining:SLAVE_UPDATE_INTERVAL_MS;
+    float t=(float)s->elapsed_ms/(float)s->duration_ms;
+    float ratio=t*t*t*(10.0f+t*(-15.0f+6.0f*t));
+    if(ratio<0.0f)ratio=0.0f;
+    if(ratio>1.0f)ratio=1.0f;
+    uint8_t changed=0;
+    uint8_t first=s->phase==1?0:7,last=s->phase==1?7:8;
+    for(uint8_t i=first;i<last;i++){
+        float position=s->elapsed_ms==s->duration_ms?(float)s->segment_goal[i]
+            :s->start[i]+((float)s->segment_goal[i]-s->start[i])*ratio;
+        if(position!=s->position[i]){
+            s->position[i]=position;
+            s->current[i]=(int16_t)(position+(position<0.0f?-0.5f:0.5f));
+            changed|=(uint8_t)(1U<<i);
+        }
     }
-    // Preserve arm-before-gripper ordering, but ramp the gripper too.
-    if(!moving && s->current[7]!=s->target.angle[7]){
-        s->current[7]+=s->current[7]<s->target.angle[7]?1:-1;changed|=0x80;
-    }
+    if(s->elapsed_ms==s->duration_ms)s->phase=0;
     return changed;
 }

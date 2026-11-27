@@ -1,5 +1,19 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+## S-curve bậc 5 — 27/11/2026
+
+Nạp lại `code_slave_101.ino` cho Uno để dùng nội suy mới. Chỉnh `SPEED_SCALE` trong `slave_config.h`, mặc định `1.5f`. Ví dụ `1.0f` cho thời gian danh nghĩa gốc, `0.5f` chậm hơn và `2.0f` nhanh hơn. Khoảng hợp lệ là 0,05…10, cấu hình ngoài khoảng này dùng 1,0. Mỗi lần chỉnh cần biên dịch và nạp lại Uno.
+
+Tay CH0…CH6 chuyển động đồng bộ theo `10t³−15t⁴+6t⁵`. Thời gian một đoạn là `max(150 ms, ceil(maxDelta × max(stepDelay,20) / SPEED_SCALE))`. Cập nhật góc số thực mỗi 15 ms rồi đổi sang PWM có làm tròn. Hai đầu đường cong có vận tốc và gia tốc lệnh bằng0, giữa đoạn nhanh hơn. Hệ số tốc độ điều chỉnh thời gian danh nghĩa, không bảo đảm vận tốc cơ khí servo tăng đúng tỉ lệ. Vận tốc đỉnh lý thuyết của đường cong bằng1,875 lần vận tốc trung bình đoạn.
+
+Đang chạy một đoạn thì hoàn thành đoạn đó rồi lấy **đích mới nhất** đã nhận. Các đích trung gian được thay thế trong một mailbox. Lệnh lặp cùng đích duy trì watchdog mà không khởi động lại đường cong. Lựa chọn này theo trình tự đoạn chuyển động của mẫu được cung cấp, nên khi điều khiển liên tục bằng encoder có thể phải chờ hết đoạn hiện tại trước khi đổi hướng. Thay đổi `stepDelay` cũng có hiệu lực ở đoạn kế tiếp.
+
+Kẹp CH7 dùng cùng S-curve sau khi CH0…CH6 tới đích mới nhất. Nếu có đích tay mới trong khi kẹp đang chạy, kẹp giữ góc lệnh hiện tại, tay được chạy trước. STOP hoặc watchdog500 ms hủy ngay đoạn đang nội suy và đích chờ, giữ góc lệnh PWM cuối. Heartbeat không tự chạy lại. Vòng lặp phục vụ CAN/STOP/watchdog trong quá trình nội suy, không có `while` hoặc `delay` chờ hết chuyển động. Sau một vòng lặp bị chậm chỉ tiến một nhịp15 ms để tránh phát bước bù lớn.
+
+Telemetry CAN vẫn là góc nguyên làm tròn từ góc PWM lệnh, không phải phản hồi đo servo. HOME, giới hạn và giao thức CAN tiếp tục theo bảng hiện có. Bản S-curve này thay bộ bước1° của các ghi chú lịch sử dưới đây. Serial Uno tiếp tục chỉ ghi log. Công thức và lịch chuyển động mới được tích hợp vào slave CAN của dự án.
+
+Kiểm tra phần mềm đã đạt trên các mức `SPEED_SCALE`0,75/1/1,5/3, gồm đồng bộ tỉ lệ các trục, tăng/giảm tốc, đích cuối, mailbox đích mới nhất, STOP khi đang ở góc phân số, watchdog, kẹp, tràn millis và vòng lặp bị chậm. Test master UART + CAN + slave cho lệnh30° đạt đích trong419 ms ở trường hợp giả lập chậm nhất trong hai pha đo. Build Uno với AVR Boards1.8.6 dùng14888 byte flash,798 byte RAM tĩnh. Chưa nạp hoặc đo vận tốc/độ êm trên robot thật.
+
 **26/11/2026, bản app UART:** sàn `SLAVE_MIN_STEP_MS=20` thay 40. Master UART mới yêu cầu 20 ms khi theo encoder; HOME/test vẫn yêu cầu 40 ms và slave tôn trọng mức chậm hơn. Cần nạp lại cả Uno/master để sửa bám encoder chậm. Mỗi nhịp vẫn tối đa 1°, không chạy bù nhiều bước, không đổi HOME/giới hạn/STOP/watchdog. Kẹp vẫn chờ tay đạt đích. Các master cũ gửi 40 ms vẫn chạy 40 ms.
 
 **25/11/2026:** giới hạn bước 1°/40 ms cho cả tay và kẹp; master tự bắt đầu một lần sau điều kiện chờ. Xem [trình tự chạy đầy đủ](../HUONG_DAN_CHAY_CAN101.md).
@@ -49,7 +63,7 @@ Trên Uno, đặc biệt **SO/MISO=D12, SCK=D13**; không lấy nguyên thứ t�
 
 Heartbeat đơn lẻ, mảnh MOVE chưa đủ, sai CRC/token/sequence, vượt giới hạn hoặc PWM/CAN lỗi không mở khóa. STOP CAN hoặc watchdog 500 ms vẫn hủy mục tiêu; heartbeat không tự chạy lại. Sau dừng/lỗi, master giữ khóa tới **START mới** hoặc **Cho phép master gửi lại**; slave sau đó cần heartbeat đúng phiên và MOVE hợp lệ mới. Không phát lại lịch sử động tác. Token đổi khi slave chuyển từ chạy sang khóa để loại lệnh phiên trước.
 
-Servo chính nội suy 1°/max(stepDelay, SLAVE_MIN_STEP_MS), sàn mặc định 40 ms; J2=J1. Kẹp J7 cũng nội suy 1° mỗi bước sau khi tay tới mục tiêu. Status 0x300 và góc lệnh PWM 0x301/302 vẫn gửi khi CAN hoạt động. Góc PWM không phải góc đo cơ khí thực. Serial Uno chỉ xem log, không nhận MOVE bằng UART.
+Servo chính dùng S-curve theo cấu hình27/11 ở trên; J2=J1. Kẹp J7 chạy S-curve sau tay. Status0x300 và góc lệnh PWM0x301/302 vẫn gửi khi CAN hoạt động. Góc PWM không phải góc đo cơ khí thực. Serial Uno chỉ xem log, không nhận MOVE bằng UART.
 
 STOP giữ setpoint PWM cuối, không cắt nguồn servo hoặc xác nhận tải đã dừng thực. Lỗi PWM đưa OE HIGH và cần khắc phục/khởi động lại. STOP D3 là tùy chọn; mạch dừng nguồn truyền động độc lập phụ thuộc hệ thực tế.
 
