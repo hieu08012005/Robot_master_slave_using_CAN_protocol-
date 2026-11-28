@@ -1,5 +1,11 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+## Phát quỹ đạo từ PC — 28/11/2026
+
+Uno mới quảng bá capabilities ID `0x303`, DLC4 `[version, tokenLow, tokenHigh, flags]` mỗi500 ms; bit0 báo hỗ trợ TRACK. ID `0x210` nhận các fragment cùng định dạng MOVE/CRC16/session, giới hạn góc và J2=J1 như trước, `stepDelay` bắt buộc40. Master UART/app mới chỉ sử dụng TRACK sau HOME và tới điểm đầu. Các ID cũ và thao tác khóa/heartbeat/watchdog500 ms giữ nguyên; capability không cho phép chạy, không thay heartbeat hay rearm.
+
+TRACK nội suy tuyến tính tất cả8 kênh, gồm kẹp, từ vị trí lệnh hiện tại tới đích mới trong40 ms, cập nhật15 ms. Đích mới thay đích đang theo; lặp đúng đích chỉ gia hạn watchdog, không khởi động lại nội suy. Không có hàng đợi phát lại. STOP/lỗi hủy TRACK và đích, giữ lệnh PWM cuối. MOVE thường rời chế độ TRACK và dùng S-curve cũ (tay trước, kẹp sau). `SPEED_SCALE` chỉ điều chỉnh S-curve, không đổi thời gian quỹ đạo PC. Chu kỳ15 ms và truyền CAN/Windows có sai số; đây là bám góc lệnh theo thời gian, không có phản hồi servo thực. Xem [hướng dẫn quỹ đạo](../../../HUONG_DAN_QUY_DAO.md).
+
 ## Telemetry hai servo vai — 28/11/2026
 
 Bản ghi PWM từng kênh27/11 có thể chụp `outputPosition` giữa hai lần ghi CH1/CH2. Khi hai giá trị làm tròn nằm hai phía của mốc1°, snapshot gửi lên app có J2 khác J1 và bị app từ chối với thông báo `Sai 8 góc slave/J2`. Bản mới chỉ bắt đầu snapshot khi hai góc lệnh đã xuất của vai nhất quán, rồi giữ cả tám góc cho hai mảnh CAN. Nếu chưa nhất quán, bỏ lượt telemetry góc đó, vẫn phục vụ status, STOP và watchdog. Đây là cách chọn thời điểm chụp, không sao chép góc một servo vào góc servo còn lại. Nếu sau khi dừng hai góc thực sự khác nhau, không phát snapshot góc mới cho tới khi có cặp nhất quán, master sẽ hết hạn cờ `anglesFresh` theo thời gian hiện có.

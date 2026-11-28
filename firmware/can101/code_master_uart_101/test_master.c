@@ -84,7 +84,7 @@ bool test_master_next(test_master_t *s,uint32_t now,test_frame_t *out){
         out->data[2]=(uint8_t)(s->token>>8);out->data[3]=s->hb_seq;return true;
     }
     if(s->mode!=TEST_RUNNING && s->mode!=TEST_STARTING)return false;
-    if(!s->packet_len && (uint32_t)(now-s->move_at)>=TEST_POSE_MS){
+    if(!s->packet_len && (uint32_t)(now-s->move_at)>=(s->pose_period_ms?s->pose_period_ms:TEST_POSE_MS)){
         s->packet_len=(uint8_t)pose_packet(&s->target,s->packet);
         if(!s->packet_len){test_master_stop(s,TEST_INTERNAL_FAULT);return false;}
         s->packet_offset=0;s->packet_index=0;s->move_seq++;s->move_at=now;

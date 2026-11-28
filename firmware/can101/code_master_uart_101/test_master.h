@@ -21,6 +21,7 @@ typedef struct {
     bool has_status,slave_armed,pwm_ok,abort_motion,external_pose;
     uint16_t token;
     uint8_t slave_reason,slave_error,accepted_seq,hb_seq,move_seq,profile_step;
+    uint8_t pose_period_ms;
     uint32_t status_at,step_at,stop_at,hb_at,move_at,fragment_at,packet_at;
     pose_t target;
     uint8_t packet[WIRE_CAP],packet_len,packet_offset,packet_index;

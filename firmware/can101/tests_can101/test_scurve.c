@@ -84,6 +84,17 @@ static void gripper_preemption_and_stall(void){
 }
 
 int main(void){
+    slave_state_t stream;slave_init(&stream,9);
+    pose_t streamed={{20,0,0,0,0,0,0,10},40};
+    assert(slave_heartbeat(&stream,9,0,0));
+    assert(slave_accept_track(&stream,&streamed,true,0));
+    assert(slave_step(&stream,15)==0x81 && stream.position[0]>0 && stream.position[7]>0);
+    assert(slave_accept_track(&stream,&streamed,true,20));
+    assert(stream.elapsed_ms==15); // Repeated waypoint must not restart interpolation.
+    slave_step(&stream,30);slave_step(&stream,45);
+    assert(stream.position[0]==20 && stream.position[7]==10 && stream.streaming);
+    assert(slave_step(&stream,100)==0);
+    slave_lock(&stream,LOCK_STOP);assert(!stream.streaming && !stream.phase);
     curve_and_speed();latest_target_and_stop();gripper_preemption_and_stall();
     printf("PASS: quintic curve, SPEED_SCALE=%g, synchronized fractional PWM, latest mailbox, STOP/watchdog, gripper, millis wrap and no stall burst\n",(double)SPEED_SCALE);
 }

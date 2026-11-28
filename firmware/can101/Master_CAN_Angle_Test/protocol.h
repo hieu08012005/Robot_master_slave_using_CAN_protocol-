@@ -9,6 +9,8 @@ extern "C" {
 #define CAN_STOP 0x080
 #define CAN_HEARTBEAT 0x100
 #define CAN_MOVE 0x200
+#define CAN_TRACK 0x210
+#define CAN_CAPABILITIES 0x303
 #define CAN_STATUS 0x300
 #define CAN_ANGLES_A 0x301
 #define CAN_ANGLES_B 0x302

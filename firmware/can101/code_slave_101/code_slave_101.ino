@@ -14,6 +14,7 @@ slave_state_t state;
 assembly_t assembly;
 bool canOK=false,pwmOK=false;
 uint32_t statusAt=0,telemetryAt=0,canDiagnosticAt=0;
+uint32_t capabilityAt=0;
 uint8_t telemetryPhase=0,telemetrySequence=0,lastMoveSequence=0;
 int16_t telemetryPose[8];
 uint8_t pendingPWM=0,nextPWM=0,lastCanErrors=0,lockLogReason=0,lockLogErrors=0;
@@ -151,12 +152,14 @@ void loop(){
         if(f.can_id==CAN_STOP && f.can_dlc==2 && f.data[0]==0xE5 && f.data[1]==0x7A)stopRobot(LOCK_STOP);
         else if(f.can_id==CAN_HEARTBEAT && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION)
             slave_heartbeat(&state,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],now);
-        else if(f.can_id==CAN_MOVE){
+        else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK){
             pose_t p;int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
             if(result<0)stopRobot(LOCK_CAN);
             else if(result==1){
                 bool wasArmed=state.armed;
-                if(slave_accept_pose(&state,&p,pwmOK && canOK && !errors && stopContactOK(),now)){
+                bool hardware=pwmOK && canOK && !errors && stopContactOK();
+                bool accepted=f.can_id==CAN_TRACK?slave_accept_track(&state,&p,hardware,now):slave_accept_pose(&state,&p,hardware,now);
+                if(accepted){
                     lastMoveSequence=assembly.sequence;
                     if(!wasArmed){digitalWrite(PWM_OE,LOW);Serial.println(F("[RUN] Valid CAN pose accepted; PWM enabled"));}
                 }
@@ -180,6 +183,10 @@ void loop(){
         if(canbus.send(CAN_STATUS,d,8))statusAt=now;
     }else if(canOK && (uint32_t)(now-telemetryAt)>=20){
         sendAngles(now);
+    }
+    if(canOK && (uint32_t)(now-capabilityAt)>=500){
+        uint8_t capability[4]={PROTOCOL_VERSION,(uint8_t)state.token,(uint8_t)(state.token>>8),1};
+        if(canbus.send(CAN_CAPABILITIES,capability,4))capabilityAt=now;
     }
     // Emit a compact first-lock snapshot only when it fits the UART TX buffer.
     if(lockLogPending && Serial.availableForWrite()>=48){

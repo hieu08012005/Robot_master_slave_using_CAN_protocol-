@@ -30,12 +30,22 @@ bool pc_parse(const char *line,pc_command_t *out){
         if(!strcmp(p,"ENCODER"))out->mode=PC_ENCODER;
         else if(!strcmp(p,"MANUAL"))out->mode=PC_MANUAL;
         else if(!strcmp(p,"AUTO"))out->mode=PC_AUTO;
+        else if(!strcmp(p,"RECORD_HOLD"))out->mode=PC_RECORD_HOLD;
+        else if(!strcmp(p,"RECORD_FOLLOW"))out->mode=PC_RECORD_FOLLOW;
+        else if(!strcmp(p,"PLAYBACK"))out->mode=PC_PLAYBACK;
         else return false;
         return true;
     }
     if(!strncmp(p,"MOVE ",5)){
         size_t n=strlen(p);if(n+1>=TEXT_CAP)return false;
         p[n]='\n';out->op=PC_MOVE;return pose_parse((uint8_t*)p,n+1,&out->pose);
+    }
+    if(!strncmp(p,"TRACK ",6)){
+        size_t n=strlen(p+6);
+        char move[TEXT_CAP];
+        if(n+6>=sizeof(move))return false;
+        memcpy(move,"MOVE ",5);memcpy(move+5,p+6,n);move[5+n]='\n';
+        out->op=PC_TRACK;return pose_parse((uint8_t*)move,n+6,&out->pose) && out->pose.delay_ms==40;
     }
     return false;
 }

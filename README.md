@@ -1,5 +1,7 @@
 # Robot 6-DOF — app UART/CAN, camera USB và mô hình slave
 
+**Ghi/phát quỹ đạo — 28/11/2026:** tab **Quỹ đạo** trên app UART/CAN mặc định ghi 7 góc lệnh master, gồm kẹp, mỗi 20 ms. Slave giữ yên khi ghi; có tùy chọn chạy theo sau HOME. Kết thúc, đặt tên và lưu thành chương trình JSON trên PC; chọn chương trình để chạy lại một lượt hoặc xóa. Tối đa 10 phút / 30.000 mẫu. Nạp cả master UART và Uno mới, dùng EXE đã build lại. Xem [hướng dẫn quỹ đạo](HUONG_DAN_QUY_DAO.md) về thao tác, thư mục lưu, log và giới hạn kiểm chứng. Các chế độ encoder/thủ công/tự động, scale kẹp và màn hình MOVE cũ được giữ lại.
+
 **Bản hiện tại 26/11/2026:** bấm đúp `dist/Robot6DOF.exe` mở app điều khiển **ESP32-S3 qua USB-UART**, không dùng Wi-Fi ESP32. Chọn COM, xem log, START/STOP, test slave thủ công/tự động, camera USB tại laptop và mô hình slave từ STEP. **Kết nối không tự chạy; phải START.** Dùng firmware mới [code_master_uart_101](firmware/can101/code_master_uart_101/README.md) và Uno `code_slave_101`. Xem [hướng dẫn vận hành mới](HUONG_DAN_APP_UART_CAN.md) trước khi nạp/chạy.
 
 **Sửa bám encoder chậm:** nạp lại cả master UART và Uno: encoder 1°/20 ms, CAN pose 50 ms, TX UART có bộ đệm/không chờ snapshot. HOME/test vẫn 1°/40 ms; START/STOP/watchdog, HOME và góc giới hạn không đổi. Không cần đổi EXE. Kết quả mô phỏng đổi 30°: tới đích 1231 → 639 ms, chưa đo trên servo thật.

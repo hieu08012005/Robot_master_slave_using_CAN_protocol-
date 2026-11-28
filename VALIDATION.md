@@ -1,5 +1,14 @@
 # Kết quả kiểm chứng
 
+## 28/11/2026 — ghi và phát chương trình quỹ đạo
+
+- `build.ps1` hoàn tất exit0: **42/42 unittest**; source/frozen UART-CAN, network cũ, native WebGL + MOVE loopback; frozen local Master/Slave và bài chiếm cổng UDP trả exit1 đúng mong đợi. GUI quỹ đạo kiểm tra ghi giữ yên, kết thúc/lưu JSON nguyên tử, danh sách/tải/phát theo thời gian, xóa và STOP không tự phát lại. Có camera demo và mô hình slave offline. Không mở COM robot.
+- Các test mới kiểm tra timestamp uint32 vòng, mẫu thiếu/trùng/sai checksum/quá hạn, file hỏng/vượt giới hạn/lỗi ghi, hủy tải chương trình sau STOP, firmware cũ, scale được lưu trong metadata và playback chờ sẵn sàng trước khi tính thời gian. File IO chạy QThread; GUI không chờ đóng worker.
+- `run_pc_uart_tests.py` đạt với sketch master UART thật + CAN/slave C thật và ngoại vi giả: HOLD không phát chuyển động, FOLLOW ghi sau HOME, PLAYBACK tay/kẹp cùng nhau, PWM lỗi và slave đổi phiên dừng ghi. UART đầy không chặn; tăng bộ đếm mẫu mất; giữ log kết thúc tới khi có chỗ; burst khung sai không quá một dòng log/giây. Trong1,2 giây ghi, ít nhất50 mẫu và tổng dữ liệu <12000 byte. Regression encoder30° vẫn **118 ms bước đầu / 418 ms tới đích** ở hai pha giả lập.
+- `run_tests.py` đạt, gồm TRACK và S-curve cũ ở SPEED_SCALE0,75/1/1,5/3; `run_angle_master_tests.py` đạt. Watchdog500 ms, checksum/session/J2=J1, newest mailbox, STOP và trình tự khởi động cũ giữ lại. TRACK dùng nhịp riêng40 ms (tick15 ms), gồm kẹp; SPEED_SCALE tiếp tục tác động S-curve ở các chế độ cũ và lúc vào điểm đầu.
+- Arduino CLI build đạt: ESP32-S3 UART **296149 byte flash /19632 byte RAM tĩnh**, Uno **16004 byte flash /859 byte RAM tĩnh**. Chưa upload board, chưa đo độ bám quỹ đạo/độ êm/độ trễ của servo và bus thật. Cần nạp cả master UART và Uno mới cùng EXE để dùng đầy đủ tính năng.
+- EXE: `E:\App_robot_6dof\dist\Robot6DOF.exe`, **168588937 byte**, SHA256 `2797E333127ECF0617FB5D6C7264CA8040D552DB35717584DFE2E22D6403ED64`. EXE/build/log không đưa vào Git. Hướng dẫn vận hành: [HUONG_DAN_QUY_DAO.md](HUONG_DAN_QUY_DAO.md).
+
 ## 26/11/2026 — sửa phản hồi chậm khi theo encoder
 
 - Đối chiếu `ArmRobot.ino` gốc: mặc định 20 ms/bước; bản trước ép 40 ms ở cả master và Uno. Khôi phục encoder UART 20 ms/bước, Uno sàn 20 ms; HOME/manual/auto tiếp tục gửi 40 ms. CAN pose 100 → 50 ms, fragment 3 → 1 ms. Không sửa app EXE/Wi-Fi master/góc/HOME/watchdog.

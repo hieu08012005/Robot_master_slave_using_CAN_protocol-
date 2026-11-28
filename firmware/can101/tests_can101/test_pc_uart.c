@@ -12,14 +12,15 @@ static void frame(const char *payload,char *line){
     sprintf(line,"@%s*%02X",payload,crc);
 }
 static void gripper_scale_tests(void){
+    const int directions[]=ENCODER_DIRECTIONS;
     master_control_t m;master_init(&m);as5600_sample_t sample[7]={{0}};
     assert(m.gripper_scale==1.0f);
     for(unsigned i=0;i<7;i++)sample[i].raw=100;
     for(unsigned i=0;i<ZERO_SAMPLES;i++)master_sample(&m,sample,i*20);
     sample[0].raw=214;sample[6].raw=214;
-    master_sample(&m,sample,1000);assert(m.pose[7]==10 && m.pose[0]==10);
+    master_sample(&m,sample,1000);assert(m.pose[7]==10*directions[6] && m.pose[0]==10*directions[0]);
     assert(master_set_gripper_scale(&m,3));
-    master_sample(&m,sample,1020);assert(m.pose[7]==30 && m.pose[0]==10);
+    master_sample(&m,sample,1020);assert(m.pose[7]==30*directions[6] && m.pose[0]==10*directions[0]);
     assert(master_set_gripper_scale(&m,10));
     master_sample(&m,sample,1040);assert(m.pose[7]==87);
     sample[6].raw=4090;master_sample(&m,sample,1060);assert(m.pose[7]==-76);
@@ -44,6 +45,12 @@ int main(void){
     frame("C 123 1 11 GRIP_SCALE 3.00",line);
     assert(pc_parse(line,&c) && c.op==PC_GRIP_SCALE && c.gripper_scale_x100==300);
     line[7]^=1;assert(!pc_parse(line,&c));
+    frame("C 123 1 12 START RECORD_HOLD",line);assert(pc_parse(line,&c) && c.mode==PC_RECORD_HOLD);
+    frame("C 123 1 13 START RECORD_FOLLOW",line);assert(pc_parse(line,&c) && c.mode==PC_RECORD_FOLLOW);
+    frame("C 123 1 14 START PLAYBACK",line);assert(pc_parse(line,&c) && c.mode==PC_PLAYBACK);
+    frame("C 123 1 15 TRACK 0 1 1 2 3 4 5 6 40",line);assert(pc_parse(line,&c) && c.op==PC_TRACK);
+    frame("C 123 1 16 TRACK 0 1 0 2 3 4 5 6 40",line);assert(!pc_parse(line,&c));
+    frame("C 123 1 17 TRACK 0 1 1 2 3 4 5 6 20",line);assert(!pc_parse(line,&c));
     const char *bad[]={"C -1 1 1 HB","C 4294967296 1 1 HB","C 1 1 1 START AUTO extra",
       "C 1 1 1 MOVE 0 31 31 0 0 0 0 0 40","C 1 1 1 MOVE 0 2 1 0 0 0 0 0 40",
       "C 1 1 1 MOVE nan 0 0 0 0 0 0 0 40","C 1 1 1 HB ","C 1  1 1 HB","C 1 1 1 GRIP_SCALE nan","C 1 1 1 GRIP_SCALE 11","C 1 1 1 GRIP_SCALE 2 extra"};

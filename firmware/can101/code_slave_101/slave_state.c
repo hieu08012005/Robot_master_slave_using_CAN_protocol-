@@ -7,7 +7,7 @@ void slave_init(slave_state_t *s,uint16_t token){memset(s,0,sizeof(*s));s->token
 bool slave_lock(slave_state_t *s,uint8_t reason){
     bool changed=s->armed;s->armed=false;s->reason=reason;
     memcpy(s->target.angle,s->current,sizeof(s->current));
-    s->phase=0;s->elapsed_ms=0;
+    s->phase=0;s->elapsed_ms=0;s->streaming=false;
     if(changed){s->token++;s->heartbeat_seen=false;}
     return changed;
 }
@@ -22,6 +22,7 @@ bool slave_arm(slave_state_t *s,bool hardware_ok,uint32_t now){
 }
 bool slave_pose(slave_state_t *s,const pose_t *p,uint32_t now){
     if(!s->armed || !pose_valid(p))return false;
+    if(s->streaming){s->streaming=false;s->phase=0;}
     s->target=*p;
     if(s->target.delay_ms<SLAVE_MIN_STEP_MS)s->target.delay_ms=SLAVE_MIN_STEP_MS;
     /* A new arm goal pauses a gripper stroke before starting the arm. */
@@ -38,6 +39,16 @@ bool slave_accept_pose(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_
 bool slave_watchdog(slave_state_t *s,uint32_t now){
     if(s->armed && ((uint32_t)(now-s->heartbeat_at)>CONTROL_TIMEOUT_MS || (uint32_t)(now-s->move_at)>CONTROL_TIMEOUT_MS))return slave_lock(s,LOCK_TIMEOUT);
     return false;
+}
+bool slave_accept_track(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now){
+    if(!hardware_ok || !pose_valid(p) || p->delay_ms!=40 || !s->heartbeat_seen
+       || (uint32_t)(now-s->heartbeat_at)>300U)return false;
+    if(!s->armed && !slave_arm(s,true,now))return false;
+    s->move_at=now;s->target=*p;
+    if(s->streaming && !memcmp(s->segment_goal,p->angle,sizeof(s->segment_goal)))return true;
+    s->streaming=true;s->phase=3;s->duration_ms=40;s->elapsed_ms=0;s->step_at=now;
+    for(uint8_t i=0;i<8;i++){s->start[i]=s->position[i];s->segment_goal[i]=p->angle[i];}
+    return true;
 }
 static float magnitude(float value){return value<0.0f?-value:value;}
 
@@ -72,7 +83,7 @@ uint8_t slave_step(slave_state_t *s,uint32_t now){
     if(!s->armed)return 0;
     /* Finish the active curve, then take only the latest mailbox value.
      * Repeated CAN poses/heartbeats must never restart the easing clock. */
-    if(!s->phase){begin_segment(s,now);return 0;}
+    if(!s->phase){if(!s->streaming)begin_segment(s,now);return 0;}
     if((uint32_t)(now-s->step_at)<SLAVE_UPDATE_INTERVAL_MS)return 0;
     s->step_at=now;
     /* A delayed loop advances one tick, never a burst after stalled I/O. */
@@ -80,10 +91,11 @@ uint8_t slave_step(slave_state_t *s,uint32_t now){
     s->elapsed_ms+=remaining<SLAVE_UPDATE_INTERVAL_MS?remaining:SLAVE_UPDATE_INTERVAL_MS;
     float t=(float)s->elapsed_ms/(float)s->duration_ms;
     float ratio=t*t*t*(10.0f+t*(-15.0f+6.0f*t));
+    if(s->phase==3)ratio=t;
     if(ratio<0.0f)ratio=0.0f;
     if(ratio>1.0f)ratio=1.0f;
     uint8_t changed=0;
-    uint8_t first=s->phase==1?0:7,last=s->phase==1?7:8;
+    uint8_t first=s->phase==2?7:0,last=s->phase==1?7:8;
     for(uint8_t i=first;i<last;i++){
         float position=s->elapsed_ms==s->duration_ms?(float)s->segment_goal[i]
             :s->start[i]+((float)s->segment_goal[i]-s->start[i])*ratio;

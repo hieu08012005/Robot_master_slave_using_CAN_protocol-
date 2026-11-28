@@ -17,10 +17,19 @@ test_master_t linkState;
 master_control_t encoder;
 parallel_i2c_t bus;
 as5600_sample_t samples[7];
+const int encoderDirections[7]=ENCODER_DIRECTIONS;
+const float encoderGains[7]=ENCODER_GAINS;
 pc_mode_t source=PC_ENCODER;
 pose_t manualPose;
 bool canOK=false,sensorsOK=false,seqSeen=false,hasAngles=false,halfAngles=false;
 bool homing=false,homeTiming=false;
+bool recordHold=false,playbackReady=false,havePlaybackTarget=false,slaveTrack=false;
+uint16_t trackToken=0;
+uint32_t trackCapabilityAt=0,recordSequence=0,recordDrops=0;
+uint32_t rejectedFrames=0,rejectionLogAt=0;
+bool recordLogPending=false;
+char recordLogCause[48];
+uint32_t recordLogSamples=0,recordLogDrops=0;
 bool sessionLogPending=false;
 uint16_t sessionLogOld=0,sessionLogNew=0;
 uint8_t sessionLogReason=0,sessionLogCAN=0,sessionLogPWM=0;
@@ -30,14 +39,33 @@ uint32_t bootID=0,epoch=1,lastSeq=0,ackSeq=0,pcAt=0,poseAt=0,bootAt=0,sampleAt=0
 const char *reply="IDLE";
 char firstCause[48]="BOOT";
 char input[152];uint8_t inputLen=0;bool overflow=false;
-bool active(){return linkState.mode!=TEST_LOCKED;}
+bool motionActive(){return linkState.mode!=TEST_LOCKED;}
+bool active(){return motionActive() || recordHold;}
+bool recording(){return recordHold || (source==PC_RECORD_FOLLOW && motionActive() && !homing);}
+bool trackAvailable(uint32_t now){return slaveTrack && trackToken==linkState.token && now-trackCapabilityAt<1500U;}
+const char *sourceName(){
+    switch(source){
+    case PC_RECORD_HOLD:return "RECORD_HOLD";
+    case PC_RECORD_FOLLOW:return "RECORD_FOLLOW";
+    case PC_PLAYBACK:return "PLAYBACK";
+    case PC_MANUAL:return "MANUAL";
+    case PC_AUTO:return "AUTO";
+    default:return "ENCODER";
+    }
+}
 void trip(const char *cause,bool explicitStop=false){
+    bool wasRecording=recording();
     if(active() || explicitStop){
         snprintf(firstCause,sizeof(firstCause),"%s",cause);
         epoch++;seqSeen=false;homing=false;homeTiming=false;
+        recordHold=false;playbackReady=false;havePlaybackTarget=false;
     }
     test_master_stop(&linkState,TEST_USER_STOP);
     if(canOK)canbus.abortMotion();
+    if(wasRecording){
+        recordLogPending=true;snprintf(recordLogCause,sizeof(recordLogCause),"%s",cause);
+        recordLogSamples=recordSequence;recordLogDrops=recordDrops;
+    }
 }
 bool healthy(){for(unsigned i=0;i<7;i++)if(samples[i].result!=AS5600_OK)return false;return true;}
 void sendState(uint32_t now){
@@ -45,13 +73,20 @@ void sendState(uint32_t now){
     s="{\"v\":1,\"kind\":\"state\",\"boot\":";s+=bootID;
     s+=",\"epoch\":";s+=epoch;s+=",\"t\":";s+=now;
     s+=",\"ack\":";s+=ackSeq;s+=",\"reply\":\"";s+=reply;
-    s+="\",\"why\":\"";s+=firstCause;s+="\",\"state\":\"";s+=test_mode_name(linkState.mode);
-    s+="\",\"source\":\"";s+=source==PC_ENCODER?"ENCODER":source==PC_MANUAL?"MANUAL":"AUTO";
+    s+="\",\"why\":\"";s+=firstCause;s+="\",\"state\":\"";s+=recordHold?"RECORDING":test_mode_name(linkState.mode);
+    s+="\",\"source\":\"";s+=sourceName();
     s+="\",\"can\":";s+=canOK?1:0;s+=",\"err\":";s+=canError;
     s+=",\"slave\":";s+=(linkState.has_status && now-linkState.status_at<500U)?1:0;
     s+=",\"pwm\":";s+=linkState.pwm_ok?1:0;s+=",\"armed\":";s+=linkState.slave_armed?1:0;
     s+=",\"slaveReason\":";s+=linkState.slave_reason;s+=",\"zero\":";s+=encoder.count;
     s+=",\"gripperScale\":";s+=encoder.gripper_scale;
+    s+=",\"encoderDirections\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderDirections[i];}s+=']';
+    s+=",\"encoderGains\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderGains[i];}s+=']';
+    s+=",\"encoderZero\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoder.zero[i];}s+=']';
+    s+=",\"trajectoryVersion\":1,\"slaveTrack\":";s+=trackAvailable(now)?1:0;
+    s+=",\"recording\":";s+=recording()?1:0;
+    s+=",\"recordDrops\":";s+=recordDrops;
+    s+=",\"playbackReady\":";s+=playbackReady?1:0;
     s+=",\"home\":";s+=homing?1:0;
     s+=",\"anglesFresh\":";s+=(hasAngles && now-anglesAt<500U)?1:0;
     s+=",\"valid\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=(unsigned)samples[i].result;}s+=']';
@@ -69,24 +104,46 @@ void command(const pc_command_t &c,uint32_t now){
     seqSeen=true;lastSeq=c.seq;ackSeq=c.seq;reply="REJECTED";
     if(c.op==PC_HB){if(active()){pcAt=now;reply="OK";}return;}
     if(c.op==PC_GRIP_SCALE){
-        if(master_set_gripper_scale(&encoder,(float)c.gripper_scale_x100/100.0f))reply="OK";
+        if(!recording() && !(motionActive() && source==PC_PLAYBACK) && master_set_gripper_scale(&encoder,(float)c.gripper_scale_x100/100.0f))reply="OK";
         return;
     }
     if(c.op==PC_MOVE){
         if(active() && source==PC_MANUAL){manualPose=c.pose;manualPose.delay_ms=40;poseAt=now;reply="OK";}
         return;
     }
+    if(c.op==PC_TRACK){
+        if(motionActive() && source==PC_PLAYBACK){manualPose=c.pose;havePlaybackTarget=true;poseAt=now;reply="OK";}
+        return;
+    }
     if(c.op!=PC_START || active() || !canOK || canError)return;
-    if(c.mode==PC_ENCODER){
+    if(c.mode==PC_ENCODER || c.mode==PC_RECORD_HOLD || c.mode==PC_RECORD_FOLLOW){
         if(!sensorsOK || encoder.count!=ZERO_SAMPLES || !healthy() || now-encoder.last_sample>100U)return;
         if(encoder.mode==MASTER_FAULT && !master_rearm(&encoder,samples,now))return;
     }
+    if(c.mode==PC_RECORD_HOLD){
+        if(!linkState.has_status || linkState.slave_armed || !linkState.pwm_ok || linkState.slave_error || now-linkState.status_at>=300U)return;
+        recordHold=true;source=c.mode;pcAt=startAt=now;recordSequence=recordDrops=0;
+        reply="OK";snprintf(firstCause,sizeof(firstCause),"NONE");
+        Serial.println("[RECORD] Bat dau ghi; slave giu yen");return;
+    }
+    if(c.mode==PC_PLAYBACK && !trackAvailable(now))return;
     if(!test_master_start(&linkState,now))return;
     source=c.mode;linkState.external_pose=true;
     memset(&manualPose,0,sizeof(manualPose));manualPose.delay_ms=40;
     pcAt=poseAt=startAt=now;homing=true;homeTiming=false;reply="OK";
+    recordSequence=recordDrops=0;playbackReady=false;havePlaybackTarget=false;
     snprintf(firstCause,sizeof(firstCause),"NONE");
     Serial.println("[START] HOME first; UART heartbeat required every 100ms; timeout 500ms");
+}
+void sendRecordSample(uint32_t now){
+    char body[128];
+    unsigned long sequence=recordSequence++;
+    int length=snprintf(body,sizeof(body),"R %lu %lu %lu %lu %d %d %d %d %d %d %d",
+        (unsigned long)bootID,(unsigned long)epoch,sequence,(unsigned long)now,
+        encoder.pose[0],encoder.pose[1],encoder.pose[3],encoder.pose[4],encoder.pose[5],encoder.pose[6],encoder.pose[7]);
+    if(length<0 || length>=(int)sizeof(body) || Serial.availableForWrite()<length+64){recordDrops++;return;}
+    uint8_t crc=0;for(int i=0;i<length;i++)crc^=(uint8_t)body[i];
+    Serial.printf("@%s*%02X\n",body,crc);
 }
 void readPC(uint32_t now){
     for(unsigned n=0;n<128 && Serial.available();n++){
@@ -96,7 +153,7 @@ void readPC(uint32_t now){
         if(ch=='\n'){
             input[inputLen]=0;pc_command_t c;
             if(!overflow && pc_parse(input,&c))command(c,now);
-            else if(inputLen)Serial.println("[UART] Rejected malformed/checksum frame");
+            else if(inputLen)rejectedFrames++;
             inputLen=0;overflow=false;
         }else if(!overflow && inputLen<sizeof(input)-1)input[inputLen++]=ch;
         else overflow=true;
@@ -117,7 +174,7 @@ void setup(){
 void loop(){
     uint32_t now=millis();readPC(now);
     if(active() && now-pcAt>500U)trip("PC_HEARTBEAT_TIMEOUT");
-    if(active() && source==PC_MANUAL && !homing && now-poseAt>500U)trip("PC_TARGET_TIMEOUT");
+    if(motionActive() && (source==PC_MANUAL || source==PC_PLAYBACK) && !homing && now-poseAt>500U)trip("PC_TARGET_TIMEOUT");
     if(canOK){
         canError=canbus.errors();if(canError){trip("CAN_ERROR");canbus.clearOverflow();}
         can_frame f;
@@ -127,8 +184,17 @@ void loop(){
                 bool wasActive=active();uint16_t oldToken=linkState.token;
                 bool oldStatus=linkState.has_status;
                 if(test_master_status(&linkState,f.data,now)){
-                    if(oldStatus && oldToken!=linkState.token){hasAngles=false;halfAngles=false;}
-                    if(wasActive && !active()){
+                    bool wasHolding=recordHold;
+                    if(oldStatus && oldToken!=linkState.token){
+                        hasAngles=false;halfAngles=false;slaveTrack=false;
+                    }
+                    if(wasHolding){
+                        if(oldStatus && oldToken!=linkState.token)trip("SLAVE_SESSION_CHANGED",true);
+                        else if(linkState.slave_error)trip("SLAVE_CAN_ERROR",true);
+                        else if(!linkState.pwm_ok)trip("SLAVE_PWM_ERROR",true);
+                        else if(linkState.slave_armed)trip("SLAVE_ARMED_DURING_RECORD",true);
+                    }
+                    if(!wasHolding && wasActive && !active()){
                         if(oldToken!=linkState.token && !sessionLogPending){
                             sessionLogOld=oldToken;sessionLogNew=linkState.token;
                             sessionLogReason=linkState.slave_reason;sessionLogCAN=linkState.slave_error;
@@ -139,6 +205,9 @@ void loop(){
                         trip(why,true);
                     }
                 }
+            }else if(f.can_id==CAN_CAPABILITIES && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION){
+                trackToken=(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8);
+                slaveTrack=(f.data[3]&1)!=0;trackCapabilityAt=now;
             }else if((f.can_id==CAN_ANGLES_A || f.can_id==CAN_ANGLES_B) && f.can_dlc==8
                   && linkState.has_status && ((uint16_t)f.data[6]|((uint16_t)f.data[7]<<8))==linkState.token){
                 if(f.can_id==CAN_ANGLES_A && f.data[1]==0){halfAngles=true;angleSeq=f.data[0];for(unsigned i=0;i<4;i++)partialAngles[i]=(int8_t)f.data[2+i];}
@@ -151,14 +220,16 @@ void loop(){
     }
     if(sensorsOK && now-bootAt>=3000U && now-sampleAt>=20U){
         sampleAt=now;as5600_read_all(&bus,samples);master_sample(&encoder,samples,millis());
-        if(active() && source==PC_ENCODER && encoder.mode==MASTER_FAULT){
+        if(active() && (source==PC_ENCODER || source==PC_RECORD_HOLD || source==PC_RECORD_FOLLOW) && encoder.mode==MASTER_FAULT){
             char cause[48]="ENCODER_TIMEOUT";
             for(unsigned i=0;i<7;i++)if(samples[i].result!=AS5600_OK){snprintf(cause,sizeof(cause),"E%u_%s",i+1,as5600_result_text(samples[i].result));break;}
             trip(cause);
         }
+        if(recording() && encoder.mode==MASTER_RUN)sendRecordSample(millis());
     }
     now=millis();
-    if(active() && !linkState.slave_armed && now-startAt>1000U)trip("SLAVE_START_TIMEOUT");
+    if(motionActive() && !linkState.slave_armed && now-startAt>1000U)trip("SLAVE_START_TIMEOUT");
+    if(recordHold && (!linkState.has_status || now-linkState.status_at>500U))trip("SLAVE_STATUS_TIMEOUT");
     if(active() && homing && linkState.mode==TEST_RUNNING){
         bool atHome=hasAngles && now-anglesAt<300U;
         for(unsigned i=0;i<8;i++)if(angles[i]!=0)atHome=false;
@@ -167,22 +238,41 @@ void loop(){
         if(homeTiming && now-homeAt>=3000U){homing=false;poseAt=now;linkState.step_at=now;Serial.println("[HOME] Slave commanded HOME held; running");}
         if(now-startAt>15000U)trip("HOME_TELEMETRY_TIMEOUT");
     }
-    if(active()){
+    if(motionActive()){
         linkState.external_pose=source!=PC_AUTO || homing;
         if(homing){memset(&linkState.target,0,sizeof(linkState.target));linkState.target.delay_ms=40;}
-        else if(source==PC_MANUAL)linkState.target=manualPose;
-        else if(source==PC_ENCODER){for(unsigned i=0;i<8;i++)linkState.target.angle[i]=encoder.pose[i];linkState.target.delay_ms=STEP_DELAY_MS;}
+        else if(source==PC_MANUAL || source==PC_PLAYBACK)linkState.target=manualPose;
+        else if(source==PC_ENCODER || source==PC_RECORD_FOLLOW){for(unsigned i=0;i<8;i++)linkState.target.angle[i]=encoder.pose[i];linkState.target.delay_ms=STEP_DELAY_MS;}
+        if(source==PC_PLAYBACK && !homing && havePlaybackTarget && !playbackReady){
+            bool atFirst=hasAngles && now-anglesAt<300U;
+            for(unsigned i=0;i<8;i++)if(angles[i]!=manualPose.angle[i])atFirst=false;
+            if(atFirst){playbackReady=true;Serial.println("[PLAY] Da toi diem dau; san sang phat");}
+        }
+        if(source==PC_PLAYBACK && playbackReady && !trackAvailable(now))trip("SLAVE_TRACK_UNAVAILABLE");
+        linkState.pose_period_ms=source==PC_PLAYBACK && playbackReady?40:0;
     }
-    test_frame_t frame;bool wasActive=active();bool have=test_master_next(&linkState,now,&frame);
-    if(wasActive && !active()){trip(linkState.reason==TEST_STATUS_TIMEOUT?"SLAVE_STATUS_TIMEOUT":"CAN_PACKET_TIMEOUT",true);have=false;}
+    test_frame_t frame;bool wasActive=motionActive();bool have=test_master_next(&linkState,now,&frame);
+    if(wasActive && !motionActive()){trip(linkState.reason==TEST_STATUS_TIMEOUT?"SLAVE_STATUS_TIMEOUT":"CAN_PACKET_TIMEOUT",true);have=false;}
     if(linkState.abort_motion){if(canOK)canbus.abortMotion();linkState.abort_motion=false;}
-    if(canOK && have && canbus.send(frame.id,frame.data,frame.length,frame.kind==TEST_SEND_STOP))test_master_sent(&linkState,&frame,millis());
+    if(canOK && have){
+        uint16_t frameID=frame.id;
+        if(frame.kind==TEST_SEND_FRAGMENT && source==PC_PLAYBACK && playbackReady)frameID=CAN_TRACK;
+        if(canbus.send(frameID,frame.data,frame.length,frame.kind==TEST_SEND_STOP))test_master_sent(&linkState,&frame,millis());
+    }
     if(sessionLogPending && Serial.availableForWrite()>=128){
         Serial.printf("[SLAVE SESSION] %u -> %u reason=%u CAN=0x%02X PWM=%u\n",
             (unsigned)sessionLogOld,(unsigned)sessionLogNew,
             (unsigned)sessionLogReason,(unsigned)sessionLogCAN,(unsigned)sessionLogPWM);
         sessionLogPending=false;
     }
-    if(now-telemetryAt>=100U){telemetryAt=now;sendState(now);}
+    if(now-telemetryAt>=(recording()?200U:100U)){telemetryAt=now;sendState(now);}
+    if(recordLogPending && Serial.availableForWrite()>=128){
+        Serial.printf("[RECORD] Da dung: %s; mau=%lu, mat=%lu\n",recordLogCause,(unsigned long)recordLogSamples,(unsigned long)recordLogDrops);
+        recordLogPending=false;
+    }
+    if(rejectedFrames && now-rejectionLogAt>=1000U && Serial.availableForWrite()>=128){
+        Serial.printf("[UART] Bo %lu khung sai dinh dang/checksum\n",(unsigned long)rejectedFrames);
+        rejectedFrames=0;rejectionLogAt=now;
+    }
     delay(1);
 }

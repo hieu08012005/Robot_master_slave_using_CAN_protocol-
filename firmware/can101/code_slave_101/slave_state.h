@@ -12,7 +12,8 @@ typedef struct {
     float position[8], start[8];
     int16_t segment_goal[8];
     uint32_t duration_ms, elapsed_ms;
-    uint8_t phase; /* 0 idle, 1 synchronized arm, 2 gripper */
+    uint8_t phase; /* 0 idle, 1 synchronized arm, 2 gripper, 3 streamed pose */
+    bool streaming;
     uint16_t token;
     bool armed, heartbeat_seen;
     uint8_t reason,hb_seq;
@@ -26,6 +27,7 @@ bool slave_pose(slave_state_t *s,const pose_t *p,uint32_t now);
 /* A complete validated MOVE plus fresh heartbeat can start without a button.
  * Heartbeat alone never enables PWM or restores motion. */
 bool slave_accept_pose(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now);
+bool slave_accept_track(slave_state_t *s,const pose_t *p,bool hardware_ok,uint32_t now);
 bool slave_watchdog(slave_state_t *s,uint32_t now);
 uint8_t slave_step(slave_state_t *s,uint32_t now);
 #ifdef __cplusplus

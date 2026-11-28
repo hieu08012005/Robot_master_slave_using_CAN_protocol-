@@ -1,5 +1,15 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+## Quỹ đạo — 28/11/2026
+
+Dùng app mới và Uno mới; xem [hướng dẫn thao tác](../../../HUONG_DAN_QUY_DAO.md). Bổ sung `START RECORD_HOLD`, `START RECORD_FOLLOW`, `START PLAYBACK` trong cùng khung `@C boot epoch seq ...*XX`. HOLD giữ slave locked, phát STOP CAN như khi khóa và chỉ lấy mẫu encoder; không về HOME. FOLLOW về/giữ HOME trước khi ghi. PLAYBACK về HOME rồi tới điểm đầu bằng MOVE cũ; khi đã tới điểm đầu mới đặt `playbackReady=1` và phát TRACK. `TRACK J0 J1 J2 J3 J4 J5 J6 J7 40` có cùng kiểm tra giới hạn/J2 như MOVE, chỉ được nhận trong PLAYBACK. TRACK mới cần tới trong 500 ms sau HOME; HB vẫn riêng 100 ms, timeout 500 ms.
+
+Mẫu gửi lên PC: `@R boot epoch sequence millis J0 J1 J3 J4 J5 J6 J7*XX\n`, XOR phần giữa `@` và `*`, sequence bắt đầu 0 mỗi lần ghi. Chu kỳ 20 ms, chỉ sau HOME trong FOLLOW. Đã áp dụng zero/gain/chiều/scale/giới hạn. Nếu UART không đủ chỗ, bỏ mẫu và tăng sequence/`recordDrops`; app phát hiện, hủy bản thiếu mẫu. Không log từng mẫu. Status khi ghi 5 Hz, còn lại 10 Hz. Lỗi định dạng UART được gom đếm tối đa một dòng/giây, không gia hạn watchdog.
+
+Telemetry thêm `trajectoryVersion=1`, `slaveTrack`, `recording`, `recordDrops`, `playbackReady` và metadata `encoderDirections[7]`, `encoderGains[7]`, `encoderZero[7]`. State thêm `RECORDING` cho HOLD; source thêm ba chế độ trên. Các trường cũ giữ nguyên. Đổi scale bị từ chối trong khi ghi/phát để bản ghi có một cấu hình ánh xạ nhất quán.
+
+CAN bổ sung ID `0x210` TRACK (cùng cấu trúc fragment/CRC16/session của MOVE, delay bắt buộc40) và `0x303` capabilities, DLC4 `[v, tokenLow, tokenHigh, flags]`, bit0 có TRACK. Capability cần cùng token status và mới <1500 ms. Không quảng bá khả năng thì không cho START PLAYBACK. Giao thức MOVE/S-curve của các chế độ cũ giữ nguyên. HOLD giám sát status, CAN, PWM, trạng thái armed, phiên slave, cảm biến và PC heartbeat; lỗi dừng bản ghi.
+
 ## Scale encoder kẹp từ app — 28/11/2026
 
 App Robot6DOF mới có nhóm **Biên độ encoder kẹp**, ô hệ số và nút **Áp dụng scale**. Kết nối UART, nhập hệ số rồi bấm áp dụng. Dòng “Master đang áp dụng ×…” lấy từ telemetry xác nhận của ESP32. Chọn chế độ **Theo7 encoder** để dùng hệ số này cho kẹp.

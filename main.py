@@ -7,11 +7,13 @@ there is no unbounded queue of old motion commands or video frames.
 from __future__ import annotations
 
 import argparse
+import bisect
 import base64
 from collections import deque
 import ctypes
 from dataclasses import dataclass
 import gzip
+from datetime import datetime
 import ipaddress
 import json
 import logging
@@ -25,6 +27,7 @@ import socket
 import struct
 import sys
 import threading
+import tempfile
 import time
 import uuid
 import zlib
@@ -40,7 +43,7 @@ from PyQt5.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPushButton, QSlider, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
-    QCheckBox, QPlainTextEdit, QScrollArea, QSplitter,
+    QCheckBox, QPlainTextEdit, QScrollArea, QSplitter, QTabWidget,
 )
 
 # WebEngine must share GL contexts before QApplication is constructed.
@@ -2060,7 +2063,10 @@ class MoveWindow(QMainWindow):
 
 # ---------------------- CAN master UART protocol / state --------------------
 CAN_LIMITS = ((-80, 97), (-30, 30), (-43, 67), (-73, 91), (-77, 78), (-74, 89), (-76, 87))
-CAN_MODES = ("ENCODER", "MANUAL", "AUTO")
+CAN_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
+RECORD_MODES = ("RECORD_HOLD", "RECORD_FOLLOW")
+TRAJECTORY_MAX_SAMPLES = 30000
+TRAJECTORY_MAX_MS = 600000
 
 
 def can_pose(values):
@@ -2079,7 +2085,7 @@ def can_frame(payload):
     return b"@" + data + b"*%02X\n" % xor_checksum(data)
 
 
-def can_decode(line):
+def can_payload(line):
     line = line.rstrip(b"\r\n")
     if len(line) > 1600 or not line.startswith(b"@") or len(line) < 5 or line[-3:-2] != b"*":
         raise ValueError("Khung UART không hợp lệ")
@@ -2090,13 +2096,31 @@ def can_decode(line):
     body = line[1:-3]
     if checksum != xor_checksum(body):
         raise ValueError("Sai XOR checksum UART")
+    return body
+
+
+def record_decode(line):
+    fields = can_payload(line).decode("ascii").split(" ")
+    if len(fields) != 12 or fields[0] != "R":
+        raise ValueError("Sai khung mẫu quỹ đạo")
+    if any(not x.isdigit() for x in fields[1:5]):
+        raise ValueError("Sai mã phiên mẫu quỹ đạo")
+    header = tuple(int(x) for x in fields[1:5])
+    if any(x > 0xffffffff for x in header):
+        raise ValueError("Mẫu quỹ đạo vượt miền thời gian")
+    angles = can_pose(tuple(int(x) for x in fields[5:]))
+    return header, angles
+
+
+def can_decode(line):
+    body = can_payload(line)
     d = json.loads(body.decode("ascii"))
     if not isinstance(d, dict) or d.get("v") != 1 or d.get("kind") != "state":
         raise ValueError("Sai phiên bản UART101")
     for key in ("boot", "epoch", "t", "ack"):
         if type(d.get(key)) is not int or not 0 <= d[key] <= 0xffffffff:
             raise ValueError("Sai mã phiên/thứ tự")
-    if d.get("state") not in ("LOCKED", "STARTING", "RUNNING") or d.get("source") not in CAN_MODES:
+    if d.get("state") not in ("LOCKED", "STARTING", "RUNNING", "RECORDING") or d.get("source") not in CAN_MODES:
         raise ValueError("Sai trạng thái robot")
     for key in ("can", "slave", "pwm", "armed", "home", "anglesFresh"):
         if type(d.get(key)) is not int or d[key] not in (0, 1):
@@ -2119,7 +2143,103 @@ def can_decode(line):
         value = d["gripperScale"]
         if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
             raise ValueError("Sai scale encoder kẹp")
+    for key, maximum in (("trajectoryVersion", 1), ("slaveTrack", 1), ("recording", 1), ("playbackReady", 1), ("recordDrops", 0xffffffff)):
+        if key in d and (type(d[key]) is not int or not 0 <= d[key] <= maximum):
+            raise ValueError("Sai trạng thái quỹ đạo")
     return d
+
+
+def trajectory_validate(document):
+    if not isinstance(document, dict) or document.get("version") != 1:
+        raise ValueError("Không hỗ trợ định dạng chương trình quỹ đạo")
+    name = document.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
+        raise ValueError("Tên chương trình cần 1–80 ký tự")
+    samples = document.get("samples")
+    if not isinstance(samples, list) or not 2 <= len(samples) <= TRAJECTORY_MAX_SAMPLES:
+        raise ValueError("Cần 2–30000 mẫu quỹ đạo")
+    normalized = []
+    previous = -1
+    for sample in samples:
+        if not isinstance(sample, (tuple, list)) or len(sample) != 2:
+            raise ValueError("Mẫu quỹ đạo không hợp lệ")
+        tick, angles = sample
+        if type(tick) is not int or tick <= previous or tick > TRAJECTORY_MAX_MS or (previous == -1 and tick != 0):
+            raise ValueError("Thời gian mẫu quỹ đạo không tăng hoặc quá 10 phút")
+        if previous >= 0 and tick-previous > 150:
+            raise ValueError("Quỹ đạo có đoạn thiếu mẫu quá 150 ms")
+        normalized.append((tick, can_pose(angles)))
+        previous = tick
+    metadata = document.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError("Sai thông tin cấu hình bản ghi")
+    if len(json.dumps(metadata, allow_nan=False)) > 4096:
+        raise ValueError("Thông tin cấu hình bản ghi quá lớn")
+    return dict(version=1, name=name.strip(), created_at=str(document.get("created_at", ""))[:64],
+                metadata=metadata, duration_ms=previous, samples=normalized)
+
+
+def trajectory_pose(samples, ticks, elapsed_ms):
+    index = max(0, bisect.bisect_right(ticks, elapsed_ms)-1)
+    if index >= len(samples)-1:
+        return samples[-1][1]
+    first, second = samples[index], samples[index+1]
+    ratio = max(0.0, min(1.0, (elapsed_ms-first[0])/(second[0]-first[0])))
+    values = []
+    for a, b in zip(first[1], second[1]):
+        angle = a+(b-a)*ratio
+        values.append(int(angle+0.5) if angle >= 0 else int(angle-0.5))
+    return can_pose(values)
+
+
+class TrajectoryLibrary:
+    """Versioned PC files; called by a dedicated library worker."""
+    def __init__(self, directory):
+        self.directory = Path(directory)
+
+    def path(self, identifier):
+        if not isinstance(identifier, str) or len(identifier) != 32 or any(c not in "0123456789abcdef" for c in identifier):
+            raise ValueError("Sai mã chương trình quỹ đạo")
+        path = self.directory/(identifier+".json")
+        if path.is_symlink():
+            raise ValueError("Tệp quỹ đạo là liên kết ngoài")
+        return path
+
+    def load(self, identifier):
+        path = self.path(identifier)
+        if path.stat().st_size > 8_000_000:
+            raise ValueError("Tệp quỹ đạo quá lớn")
+        return trajectory_validate(json.loads(path.read_text(encoding="utf-8")))
+
+    def list(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        result, invalid = [], 0
+        for path in sorted(self.directory.glob("*.json")):
+            try:
+                doc = self.load(path.stem)
+                result.append(dict(id=path.stem, name=doc["name"], duration_ms=doc["duration_ms"],
+                                   created_at=doc["created_at"], samples=len(doc["samples"])))
+            except (ValueError, OSError, TypeError):
+                invalid += 1
+        return result, invalid
+
+    def save(self, document):
+        document = trajectory_validate(document)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        identifier = uuid.uuid4().hex
+        fd, temporary = tempfile.mkstemp(prefix=".record-", suffix=".tmp", dir=self.directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(document, stream, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                stream.flush(); os.fsync(stream.fileno())
+            os.replace(temporary, self.path(identifier))
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return identifier
+
+    def delete(self, identifier):
+        self.path(identifier).unlink()
 
 
 class CanSession:
@@ -2141,6 +2261,16 @@ class CanSession:
         self.requested_at = 0.0
         self.selected = "ENCODER"
         self.pending_scale = None
+        self.record_state = "IDLE"
+        self.record_samples = []
+        self.record_origin = self.record_sequence = None
+        self.record_seen = 0.0
+        self.record_metadata = {}
+        self.trajectory_message = "Sẵn sàng tạo hoặc chọn chương trình"
+        self.playback = None
+        self.play_ticks = []
+        self.play_started = None
+        self.track_sent_at = 0.0
 
     def connect(self, online):
         with self.lock:
@@ -2152,6 +2282,13 @@ class CanSession:
 
     def cancel(self):
         with self.lock:
+            if self.record_state in ("WAITING", "RECORDING"):
+                self.record_state = "INTERRUPTED"
+                self.trajectory_message = "Bản ghi bị ngắt; cần ghi lại"
+            if self.playback is not None:
+                self.trajectory_message = "Đã dừng phát quỹ đạo"
+                self.playback = None
+                self.play_started = None
             self.lease = False
             self.pending_start = None
             self.start_sent = None
@@ -2177,6 +2314,8 @@ class CanSession:
                 return False
             self.data = d
             self.seen = now
+            if self.lease and self.selected in RECORD_MODES and d.get("recording") and d.get("recordDrops", 0):
+                self.stop(); self.trajectory_message = "Master báo thiếu mẫu UART; đã hủy bản ghi"
             if self.lease:
                 if d["state"] != "LOCKED":
                     self.waiting = False
@@ -2193,6 +2332,10 @@ class CanSession:
             if d["state"] != "LOCKED" or not d["can"] or d["err"] or not d["slave"] or not d["pwm"] or d["armed"]:
                 return False
             if mode == "ENCODER" and (d["zero"] != 50 or any(d["valid"])):
+                return False
+            if mode in RECORD_MODES and (d.get("trajectoryVersion") != 1 or d["zero"] != 50 or any(d["valid"])):
+                return False
+            if mode == "PLAYBACK" and (d.get("trajectoryVersion") != 1 or not d.get("slaveTrack")):
                 return False
             pending_scale = self.pending_scale
             self.cancel()
@@ -2217,10 +2360,99 @@ class CanSession:
         if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
             return False
         with self.lock:
+            if self.record_state in ("WAITING", "RECORDING") or self.playback is not None:
+                return False
             if not self.online or not self.data or now-self.seen > WATCHDOG or "gripperScale" not in self.data:
                 return False
             self.pending_scale = round(value, 2)
             return True
+
+    def start_recording(self, follow=False, now=None):
+        with self.lock:
+            if self.record_state == "DONE" or self.pending_scale is not None:
+                return False
+            if not self.start("RECORD_FOLLOW" if follow else "RECORD_HOLD", now):
+                return False
+            self.record_state = "WAITING"
+            self.record_samples = []
+            self.record_origin = self.record_sequence = None
+            self.record_seen = time.monotonic() if now is None else now
+            d = self.data
+            self.record_metadata = dict(gripper_scale=d.get("gripperScale", 1),
+                                        encoder_directions=d.get("encoderDirections", []),
+                                        encoder_gains=d.get("encoderGains", []), follow=bool(follow),
+                                        encoder_zero=d.get("encoderZero", []), sample_ms=20,
+                                        created_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+            self.trajectory_message = "Chờ master bắt đầu ghi" + (" sau HOME" if follow else "; slave giữ yên")
+            return True
+
+    def accept_record_sample(self, sample, now=None):
+        now = time.monotonic() if now is None else now
+        header, angles = sample
+        boot, epoch, sequence, tick = header
+        with self.lock:
+            if not self.lease or self.selected not in RECORD_MODES or self.record_state not in ("WAITING", "RECORDING"):
+                return
+            if not self.data or (boot, epoch) != (self.data["boot"], self.data["epoch"]):
+                return
+            elapsed = 0 if self.record_origin is None else (tick-self.record_origin) & 0xffffffff
+            if self.record_origin is None and sequence != 0:
+                self.stop(); self.trajectory_message = "Thiếu mẫu đầu tiên; đã hủy bản ghi"
+                return
+            if self.record_sequence is not None:
+                previous_time = self.record_samples[-1][0]
+                if ((sequence-self.record_sequence) & 0xffffffff) != 1 or elapsed <= previous_time or elapsed-previous_time > 150:
+                    self.stop(); self.trajectory_message = "Thiếu hoặc sai thứ tự mẫu; đã hủy bản ghi"
+                    return
+            if self.record_origin is None:
+                self.record_origin = tick
+            self.record_sequence = sequence
+            self.record_seen = now
+            self.record_state = "RECORDING"
+            self.record_samples.append((elapsed, angles))
+            self.trajectory_message = "Đang ghi quỹ đạo"
+            if len(self.record_samples) >= TRAJECTORY_MAX_SAMPLES or elapsed >= TRAJECTORY_MAX_MS-150:
+                self.finish_recording()
+                self.trajectory_message = "Đã kết thúc ghi tại giới hạn 10 phút / 30000 mẫu"
+
+    def finish_recording(self):
+        with self.lock:
+            if self.record_state != "RECORDING" or len(self.record_samples) < 2:
+                return False
+            self.record_state = "DONE"
+            self.stop()
+            self.trajectory_message = "Đã kết thúc ghi; đặt tên rồi bấm Lưu"
+            return True
+
+    def discard_recording(self, saved=False):
+        with self.lock:
+            if self.record_state in ("WAITING", "RECORDING"):
+                return False
+            self.record_state = "IDLE"; self.record_samples = []
+            self.trajectory_message = "Đã lưu chương trình trên PC" if saved else "Đã bỏ bản ghi tạm"
+            return True
+
+    def recording_document(self, name):
+        with self.lock:
+            if self.record_state != "DONE":
+                raise ValueError("Cần kết thúc một bản ghi đầy đủ trước khi lưu")
+            return dict(version=1, name=name, created_at=self.record_metadata["created_at"],
+                        metadata=dict(self.record_metadata), samples=list(self.record_samples))
+
+    def play_trajectory(self, document, now=None):
+        with self.lock:
+            if self.record_state in ("WAITING", "RECORDING", "DONE") or not self.start("PLAYBACK", now):
+                return False
+            self.playback = document
+            self.play_ticks = [sample[0] for sample in document["samples"]]
+            self.play_started = None; self.track_sent_at = 0.0
+            self.trajectory_message = "Về HOME và tới điểm đầu quỹ đạo"
+            return True
+
+    def trajectory_snapshot(self):
+        with self.lock:
+            duration = self.record_samples[-1][0] if self.record_samples else 0
+            return self.record_state, len(self.record_samples), duration, self.playback is not None, self.trajectory_message
 
     def snapshot(self):
         with self.lock:
@@ -2236,6 +2468,10 @@ class CanSession:
                 return self.generation, [b"!\n"]
             if self.lease and (now-self.seen > WATCHDOG or (self.waiting and now-self.requested_at > 1.0)):
                 self.cancel()
+                return self.generation, [b"!\n"]
+            if self.record_state == "RECORDING" and now-self.record_seen > 0.2:
+                self.stop(); self.trajectory_message = "Mất mẫu ghi quá 200 ms; đã dừng"
+                self.stop_requested = False
                 return self.generation, [b"!\n"]
             if not self.data or now-self.seen > WATCHDOG:
                 self.pending_scale = None
@@ -2255,6 +2491,24 @@ class CanSession:
                 self.pending_start = None
                 self.sent_at = now
                 return self.generation, result
+            if self.playback is not None and not self.waiting and now-self.track_sent_at >= 0.04:
+                self.track_sent_at = now
+                if self.data.get("playbackReady") and self.play_started is None:
+                    self.play_started = now
+                    self.trajectory_message = "Đang phát quỹ đạo " + self.playback["name"]
+                elapsed = 0 if self.play_started is None else int((now-self.play_started)*1000)
+                pose = trajectory_pose(self.playback["samples"], self.play_ticks, elapsed+40 if self.play_started is not None else 0)
+                result.append(pack(encode_move(pose, 40).decode().strip().replace("MOVE ", "TRACK ", 1)))
+                if self.play_started is not None and elapsed >= self.playback["duration_ms"]:
+                    actual = tuple(self.data["angles"][i] for i in (0, 1, 3, 4, 5, 6, 7))
+                    if self.data["anglesFresh"] and actual == self.playback["samples"][-1][1]:
+                        self.stop(); self.trajectory_message = "Đã phát xong chương trình"
+                        self.stop_requested = False
+                        return self.generation, [b"!\n"]
+                    if elapsed > self.playback["duration_ms"]+5000:
+                        self.stop(); self.trajectory_message = "Không xác nhận được điểm cuối; đã dừng"
+                        self.stop_requested = False
+                        return self.generation, [b"!\n"]
             if now-self.sent_at < 0.1:
                 return self.generation, result
             self.sent_at = now
@@ -2283,6 +2537,8 @@ class CanSerialThread(IoThread):
         uart = None
         buffer = bytearray()
         discarding = False
+        last_error_at = 0.0
+        error_count = 0
         try:
             if self.factory:
                 uart = self.factory()
@@ -2305,13 +2561,24 @@ class CanSerialThread(IoThread):
                     if ch == 10:
                         if not discarding:
                             line = bytes(buffer).rstrip(b"\r")
-                            if line.startswith(b"@"):
+                            if line.startswith(b"@R "):
+                                try:
+                                    self.session.accept_record_sample(record_decode(line))
+                                except (ValueError, UnicodeError):
+                                    if self.session.trajectory_snapshot()[0] in ("WAITING", "RECORDING"):
+                                        self.session.stop()
+                                        self.message.emit("Mẫu quỹ đạo lỗi checksum/định dạng; đã dừng ghi")
+                            elif line.startswith(b"@"):
                                 try:
                                     d = can_decode(line)
                                     if self.session.update(d):
                                         self.telemetry.emit(d)
                                 except (ValueError, UnicodeError) as exc:
-                                    self.message.emit("Bỏ khung UART: " + str(exc))
+                                    error_count += 1
+                                    now = time.monotonic()
+                                    if now-last_error_at >= 1.0:
+                                        self.message.emit(f"Bỏ {error_count} khung UART lỗi: {exc}")
+                                        error_count = 0; last_error_at = now
                             elif line:
                                 self.received.emit(line.decode("utf-8", errors="replace")[:512])
                         buffer.clear(); discarding = False
@@ -2327,7 +2594,8 @@ class CanSerialThread(IoThread):
                             break
                     if uart.write(cmd) != len(cmd):
                         raise serial.SerialTimeoutException("Ghi UART chưa đủ khung")
-                    self.transmitted.emit(cmd)
+                    if b" HB*" not in cmd and b" MOVE " not in cmd and b" TRACK " not in cmd:
+                        self.transmitted.emit(cmd)
         except Exception as exc:
             LOG.exception("CAN UART error")
             self.message.emit("Lỗi UART: " + str(exc))
@@ -2385,6 +2653,23 @@ class LocalCameraThread(IoThread):
                 cap.release()
 
 
+class TrajectoryLibraryWorker(IoThread):
+    result = pyqtSignal(str, object)
+
+    def __init__(self, directory, operation, payload=None):
+        super().__init__()
+        self.directory, self.operation, self.payload = directory, operation, payload
+
+    def run(self):
+        try:
+            library = TrajectoryLibrary(self.directory)
+            operation = getattr(library, self.operation)
+            result = operation() if self.payload is None else operation(self.payload)
+            self.result.emit(self.operation, result)
+        except (ValueError, OSError, TypeError) as exc:
+            self.message.emit("Quỹ đạo: " + str(exc))
+
+
 class CanDemoUart:
     """In-process firmware simulator used only by --smoke-test; never a COM port."""
     def __init__(self):
@@ -2398,19 +2683,31 @@ class CanDemoUart:
         self.source = "MANUAL"
         self.angles = [0]*8
         self.gripper_scale = 1.0
+        self.recording = False
+        self.record_seq = 0
+        self.record_last = 0.0
+        self.first_play_target = False
 
     @property
     def in_waiting(self):
         return len(self.buffer)
 
     def read(self, size):
+        current = time.monotonic()
+        if self.recording and current-self.record_last >= .02:
+            self.record_last = current
+            pose = (0, 0, 0, 0, 0, 0, self.record_seq % 10)
+            self.buffer.extend(can_frame(f"R 1234 {self.epoch} {self.record_seq} {self.record_seq*20} " + " ".join(map(str, pose))))
+            self.record_seq += 1
         if time.monotonic()-self.last >= .1:
             self.last = time.monotonic(); self.t += 100
             d = dict(v=1, kind="state", boot=1234, epoch=self.epoch, t=self.t, ack=self.ack,
                      reply="OK", why="NONE" if self.running else "BOOT", source=self.source,
-                     state="RUNNING" if self.running else "LOCKED", can=1, err=0, slave=1, pwm=1,
+                     state="RUNNING" if self.running else "RECORDING" if self.recording else "LOCKED", can=1, err=0, slave=1, pwm=1,
                      armed=int(self.running), slaveReason=0, zero=50, home=0, anglesFresh=1,
-                     valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale)
+                     valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale,
+                     trajectoryVersion=1, slaveTrack=1, recording=int(self.recording), recordDrops=0,
+                     playbackReady=int(self.source == "PLAYBACK" and self.first_play_target))
             self.buffer.extend(can_frame(json.dumps(d, separators=(",", ":"))))
         data = bytes(self.buffer[:size]); del self.buffer[:size]
         if not data:
@@ -2421,15 +2718,20 @@ class CanDemoUart:
         self.writes.append(frame)
         if frame.startswith(b"!"):
             self.running = False; self.epoch += 1
+            self.recording = False
         else:
             text = frame[1:-4].decode().split()
             self.ack = int(text[3])
             if text[4] == "START":
-                self.running = True; self.source = text[5]
+                self.source = text[5]; self.running = self.source != "RECORD_HOLD"
+                self.recording = self.source in RECORD_MODES
+                self.record_seq = 0; self.first_play_target = False
             elif text[4] == "MOVE":
                 self.angles = list(map(int, text[5:13]))
             elif text[4] == "GRIP_SCALE":
                 self.gripper_scale = float(text[5])
+            elif text[4] == "TRACK":
+                self.angles = list(map(int, text[5:13])); self.first_play_target = True
         return len(frame)
 
     def close(self):
@@ -2460,9 +2762,16 @@ class CanWindow(QMainWindow):
         self.frame_time = 0
         self.demo = None
         self.requested_scale = None
+        self.library_worker = None
+        self.library_pending_refresh = False
+        self.library_play_generation = None
+        self.last_trajectory_message = None
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))/"Robot6DOF"/"trajectories"
+        self.library_directory = Path(os.environ.get("TEMP", "."))/("robot6dof-smoke-"+uuid.uuid4().hex) if smoke_test else base
         self._ui(load_viewer)
         self.tick = QTimer(self); self.tick.setInterval(50); self.tick.timeout.connect(self.refresh); self.tick.start()
         self.debounce = QTimer(self); self.debounce.setSingleShot(True); self.debounce.setInterval(100); self.debounce.timeout.connect(self.submit_pose)
+        QTimer.singleShot(0, self.refresh_programs)
         if load_viewer:
             self.asset_worker = SlaveAssetThread()
             self.asset_worker.ready.connect(self.load_asset)
@@ -2519,7 +2828,11 @@ class CanWindow(QMainWindow):
         camrow.addWidget(QLabel("Camera ID (0, 1…; -1: demo)"))
         self.camera_id = QSpinBox(); self.camera_id.setRange(-1, 15); camrow.addWidget(self.camera_id)
         self.camera_button = QPushButton("Bật camera"); self.camera_button.clicked.connect(self.toggle_camera); camrow.addWidget(self.camera_button)
-        right = QWidget(); rl = QVBoxLayout(right); split.addWidget(right); split.setSizes([850, 500])
+        right = QWidget(); right_layout = QVBoxLayout(right); split.addWidget(right); split.setSizes([850, 500])
+        tabs = QTabWidget(); right_layout.addWidget(tabs, 1)
+        control_page = QWidget(); rl = QVBoxLayout(control_page)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(control_page)
+        tabs.addTab(scroll, "Điều khiển")
         scale_box = QGroupBox("Biên độ encoder kẹp")
         scale_layout = QVBoxLayout(scale_box)
         scale_row = QHBoxLayout()
@@ -2555,14 +2868,126 @@ class CanWindow(QMainWindow):
             self.angle_labels.append(labels)
             for j, label in enumerate(labels): grid.addWidget(label, i+1, j)
         rl.addLayout(grid)
+        self.build_trajectory_ui(tabs)
         self.log_view = QPlainTextEdit(); self.log_view.setReadOnly(True); self.log_view.setMaximumBlockCount(600)
-        rl.addWidget(QLabel("Log master / lệnh / nguyên nhân dừng")); rl.addWidget(self.log_view, 1)
+        self.log_view.setMaximumHeight(160)
+        right_layout.addWidget(QLabel("Log master / lệnh / nguyên nhân dừng")); right_layout.addWidget(self.log_view)
         note = QLabel("Mở COM không chạy robot. STOP giữ mục tiêu PWM cuối, không cắt nguồn servo. Đặt robot gần HOME trước START.")
         note.setWordWrap(True); layout.addWidget(note)
 
     def log(self, text):
         LOG.info("CAN101 %s", text)
         self.log_view.appendPlainText(time.strftime("%H:%M:%S") + "  " + text)
+
+    def build_trajectory_ui(self, tabs):
+        page = QWidget(); layout = QVBoxLayout(page); tabs.addTab(page, "Quỹ đạo")
+        self.trajectory_tabs = tabs
+        self.program_name = QLineEdit(); self.program_name.setMaxLength(80)
+        self.program_name.setPlaceholderText("Tên chương trình quỹ đạo")
+        layout.addWidget(self.program_name)
+        self.record_follow = QCheckBox("Slave chạy theo trong lúc ghi")
+        layout.addWidget(self.record_follow)
+        note = QLabel("Bỏ chọn để slave giữ yên. Ghi góc lệnh master mỗi 20 ms, gồm cả kẹp; tối đa 10 phút.")
+        note.setWordWrap(True); layout.addWidget(note)
+        row = QHBoxLayout(); layout.addLayout(row)
+        self.record_button = QPushButton("START ghi"); self.record_button.clicked.connect(self.start_recording)
+        self.finish_record_button = QPushButton("Kết thúc ghi"); self.finish_record_button.clicked.connect(self.finish_recording)
+        row.addWidget(self.record_button); row.addWidget(self.finish_record_button)
+        row = QHBoxLayout(); layout.addLayout(row)
+        self.save_record_button = QPushButton("Lưu"); self.save_record_button.clicked.connect(self.save_recording)
+        self.discard_record_button = QPushButton("Bỏ bản ghi"); self.discard_record_button.clicked.connect(self.discard_recording)
+        row.addWidget(self.save_record_button); row.addWidget(self.discard_record_button)
+        self.trajectory_status = QLabel("Chưa có bản ghi"); self.trajectory_status.setWordWrap(True)
+        layout.addWidget(self.trajectory_status)
+        layout.addWidget(QLabel("Chương trình đã lưu trên PC"))
+        self.programs = QComboBox(); layout.addWidget(self.programs)
+        self.program_info = QLabel(str(self.library_directory)); self.program_info.setWordWrap(True)
+        layout.addWidget(self.program_info)
+        row = QHBoxLayout(); layout.addLayout(row)
+        self.play_button = QPushButton("Chạy quỹ đạo"); self.play_button.clicked.connect(self.play_program)
+        self.delete_program_button = QPushButton("Xóa chương trình"); self.delete_program_button.clicked.connect(self.delete_program)
+        self.refresh_program_button = QPushButton("Làm mới"); self.refresh_program_button.clicked.connect(self.refresh_programs)
+        for button in (self.play_button, self.delete_program_button, self.refresh_program_button): row.addWidget(button)
+        note = QLabel("Phát lại sẽ về HOME, tới điểm đầu rồi chạy một lượt. Nút STOP dùng chung ở phía trên.")
+        note.setWordWrap(True); layout.addWidget(note); layout.addStretch()
+
+    def library_request(self, operation, payload=None):
+        if self.closing or self.library_worker:
+            return False
+        if operation == "load":
+            with self.session.lock:
+                self.library_play_generation = self.session.generation
+        self.library_worker = TrajectoryLibraryWorker(self.library_directory, operation, payload)
+        self.library_worker.result.connect(self.library_result)
+        self.library_worker.message.connect(self.log)
+        self.library_worker.finished.connect(self.library_done)
+        self.library_worker.start()
+        return True
+
+    def refresh_programs(self):
+        self.library_request("list")
+
+    def library_done(self):
+        worker, self.library_worker = self.library_worker, None
+        if worker and not self.closing: worker.deleteLater()
+        if self.library_pending_refresh and not self.closing:
+            self.library_pending_refresh = False
+            self.refresh_programs()
+
+    def library_result(self, operation, result):
+        if self.closing: return
+        if operation == "list":
+            items, invalid = result
+            selected = self.programs.currentData(); self.programs.clear()
+            for item in items:
+                self.programs.addItem(f'{item["name"]} • {item["duration_ms"]/1000:.1f}s • {item["samples"]} mẫu', item["id"])
+            index = self.programs.findData(selected)
+            if index >= 0: self.programs.setCurrentIndex(index)
+            self.program_info.setText(f"{len(items)} chương trình • " + str(self.library_directory))
+            if invalid: self.log(f"Bỏ qua {invalid} tệp quỹ đạo lỗi định dạng")
+        elif operation == "save":
+            self.session.discard_recording(saved=True); self.library_pending_refresh = True
+            self.log("Đã lưu chương trình quỹ đạo trên PC")
+        elif operation == "delete":
+            self.library_pending_refresh = True; self.log("Đã xóa chương trình được chọn")
+        elif operation == "load":
+            with self.session.lock:
+                valid_request = self.library_play_generation == self.session.generation
+                started = valid_request and self.session.play_trajectory(result)
+            self.library_play_generation = None
+            if started:
+                self.log("Đã yêu cầu phát quỹ đạo " + result["name"])
+            elif not valid_request: self.log("Đã hủy yêu cầu phát sau STOP hoặc thay đổi kết nối")
+            else: self.log("Chưa thể phát: cần slave đã khóa, firmware quỹ đạo mới và không có bản ghi chưa lưu")
+
+    def start_recording(self):
+        self.debounce.stop()
+        if not self.program_name.text().strip():
+            self.program_name.setFocus(); self.log("Nhập tên chương trình trước khi ghi"); return
+        if self.session.start_recording(self.record_follow.isChecked()):
+            self.log("Đã yêu cầu ghi quỹ đạo; " + ("slave chạy theo sau HOME" if self.record_follow.isChecked() else "slave giữ yên"))
+        else: self.log("Chưa thể ghi: kiểm tra master đã zero, slave đã khóa và firmware hỗ trợ quỹ đạo")
+
+    def finish_recording(self):
+        if not self.session.finish_recording(): self.log("Chưa có đủ mẫu để kết thúc bản ghi")
+
+    def discard_recording(self):
+        self.session.discard_recording()
+
+    def save_recording(self):
+        try:
+            document = self.session.recording_document(self.program_name.text().strip())
+            self.library_request("save", document)
+        except ValueError as exc: self.log(str(exc))
+
+    def play_program(self):
+        identifier = self.programs.currentData()
+        if identifier: self.library_request("load", identifier)
+
+    def delete_program(self):
+        identifier = self.programs.currentData()
+        if identifier and QMessageBox.question(self, "Xóa chương trình", "Xóa chương trình quỹ đạo đang chọn khỏi PC?") == QMessageBox.Yes:
+            self.library_request("delete", identifier)
 
     def scan_ports(self):
         if self.closing or self.serial_worker or self.scan_worker or self.smoke_test: return
@@ -2598,7 +3023,7 @@ class CanWindow(QMainWindow):
         self.serial_worker.start()
 
     def on_tx(self, command):
-        if b" HB*" not in command and b" MOVE " not in command:
+        if b" HB*" not in command and b" MOVE " not in command and b" TRACK " not in command:
             self.log("TX " + command.decode("ascii").strip())
 
     def connection_changed(self, online):
@@ -2675,7 +3100,22 @@ class CanWindow(QMainWindow):
         d, seen, lease, waiting = self.session.snapshot()
         fresh = d is not None and time.monotonic()-seen <= WATCHDOG
         scale_supported = bool(fresh and "gripperScale" in d)
-        self.scale_button.setEnabled(scale_supported)
+        record_state, sample_count, record_duration, playing, trajectory_message = self.session.trajectory_snapshot()
+        self.scale_button.setEnabled(scale_supported and record_state not in ("WAITING", "RECORDING") and not playing)
+        library_busy = self.library_worker is not None
+        trajectory_ready = bool(fresh and d.get("trajectoryVersion") == 1)
+        self.record_button.setEnabled(bool(trajectory_ready and not lease and d["state"] == "LOCKED" and record_state != "DONE" and not library_busy and self.requested_scale is None))
+        self.finish_record_button.setEnabled(record_state == "RECORDING" and sample_count >= 2)
+        self.save_record_button.setEnabled(record_state == "DONE" and not library_busy)
+        self.discard_record_button.setEnabled(record_state in ("DONE", "INTERRUPTED") and not library_busy)
+        self.record_follow.setEnabled(not lease)
+        self.play_button.setEnabled(bool(trajectory_ready and d.get("slaveTrack") and not lease and self.programs.count() and record_state != "DONE" and not library_busy))
+        self.delete_program_button.setEnabled(bool(self.programs.count() and not lease and not library_busy))
+        self.refresh_program_button.setEnabled(not library_busy)
+        self.trajectory_status.setText(f"{trajectory_message}\n{sample_count} mẫu • {record_duration/1000:.2f}s")
+        if trajectory_message != self.last_trajectory_message:
+            self.last_trajectory_message = trajectory_message
+            self.log(trajectory_message)
         if scale_supported:
             current_scale = d["gripperScale"]
             if self.requested_scale and self.requested_scale[1:] != (d["boot"], d["epoch"]):
@@ -2727,7 +3167,7 @@ class CanWindow(QMainWindow):
         event.ignore()
         if self.closing: return
         self.stop_robot(); self.closing = True; self.setEnabled(False); self.tick.stop(); self.debounce.stop()
-        self.workers_to_close = [w for w in (self.serial_worker, self.scan_worker, self.camera_worker, self.asset_worker) if w]
+        self.workers_to_close = [w for w in (self.serial_worker, self.scan_worker, self.camera_worker, self.asset_worker, self.library_worker) if w]
         for w in self.workers_to_close: w.stop()
         if self.web_view: self.web_view.stop()
         self.shutdown = QTimer(self); self.shutdown.setInterval(30); self.shutdown.timeout.connect(self.finish_close); self.shutdown.start()
@@ -2823,8 +3263,23 @@ def setup_can_smoke(window):
         elif phase == 3 and d["state"] == "LOCKED" and time.monotonic()-stopped_at > .7:
             stop_index = next((i for i,x in enumerate(window.demo.writes) if x.startswith(b"!")), -1)
             ok = stop_index >= 0 and not any(b"START" in x or b"MOVE" in x or b"GRIP_SCALE" in x for x in window.demo.writes[stop_index+1:])
+            if not ok:
+                window.exit_code = 1; timer.stop(); window.close(); return
+            window.trajectory_tabs.setCurrentIndex(1)
+            window.program_name.setText("Quỹ đạo kiểm thử")
+            window.start_recording(); phase = 5
+        elif phase == 5 and window.session.trajectory_snapshot()[1] >= 10:
+            window.finish_recording(); window.save_recording(); phase = 6
+        elif phase == 6 and window.library_worker is None and window.programs.count() == 1 and d["state"] == "LOCKED":
+            window.play_program(); phase = 7
+        elif phase == 7 and "phát xong" in window.session.trajectory_snapshot()[4] and d["state"] == "LOCKED":
+            window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_trajectory_smoke.png"))
+            window.library_request("delete", window.programs.currentData()); phase = 8
+        elif phase == 8 and window.library_worker is None and window.programs.count() == 0:
+            stop_index = max(i for i, command in enumerate(window.demo.writes) if command.startswith(b"!"))
+            ok = not any(b"START" in command or b"TRACK" in command for command in window.demo.writes[stop_index+1:])
             window.exit_code = 0 if ok else 1
-            LOG.info("SMOKE_TEST CAN %s: manual START, no TX on connect, checked UART, slave WebGL pose, local camera, STOP latch", "PASS" if ok else "FAIL")
+            LOG.info("SMOKE_TEST CAN %s: WebGL/UART/STOP, record hold, atomic PC save/list/load, timed playback, delete, no replay", "PASS" if ok else "FAIL")
             timer.stop(); window.close()
     timer.timeout.connect(check); timer.start(); window.can_smoke_timer = timer
 

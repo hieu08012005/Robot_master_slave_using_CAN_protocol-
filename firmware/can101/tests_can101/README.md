@@ -1,5 +1,7 @@
 # Kiểm thử bản CAN 101
 
+**Quỹ đạo 28/11/2026:** `run_pc_uart_tests.py` kiểm tra START RECORD_HOLD/FOLLOW/PLAYBACK và TRACK, HOLD không phát frame chuyển động, FOLLOW chỉ ghi sau HOME, tay/kẹp phát cùng nhau, hủy khi lỗi PWM/đổi phiên. UART thiếu chỗ tăng bộ đếm mất mẫu mà không chặn; log kết thúc được giữ tới khi có chỗ; burst khung sai không làm log quá một dòng/giây. Test 1,2 giây ghi tạo ít nhất50 mẫu và tổng dữ liệu <12000 byte (<10 kB/s ở115200). `run_tests.py` bổ sung TRACK, đích lặp không khởi động lại nội suy và STOP, trên bốn mức SPEED_SCALE, đồng thời giữ regression S-curve cũ. Kiểm thử app/JSON/timestamp/STOP nằm tại `tests/test_trajectories.py`; `build.ps1` chạy GUI ghi → lưu → phát → xóa ở source và frozen.
+
 Từ thư mục cha có `code_master_101`, `code_slave_101`, `tests_can101`:
 
 ```powershell

@@ -8,8 +8,11 @@ static assembly_t assembly;
 static uint8_t accepted=0,hbSeqTest=0;
 static uint32_t pcSeq=0;
 static bool injectSensorError=false,statusEnabled=true;
+static bool pwmStatusOK=true;
 static uint16_t encoder0Raw=100;
 static uint16_t gripperRaw=100;
+static unsigned motionFrames=0,trackFrames=0;
+static pose_t playbackTarget={{0,0,0,0,0,0,0,0},40};
 extern "C" bool platform_esp32_init(parallel_i2c_io_t*){return true;}
 extern "C" bool parallel_i2c_init(parallel_i2c_t*,const parallel_i2c_io_t*,uint8_t,uint32_t,uint32_t){return true;}
 extern "C" void as5600_read_all(parallel_i2c_t*,as5600_sample_t out[7]){
@@ -27,25 +30,34 @@ static std::string cmd(const std::string &op,uint32_t ep){
 static void status(){
     can_frame f={};f.can_id=CAN_STATUS;f.can_dlc=8;
     f.data[0]=1;f.data[1]=(uint8_t)slave.token;f.data[2]=(uint8_t)(slave.token>>8);
-    f.data[3]=slave.armed;f.data[4]=slave.reason;f.data[5]=accepted;f.data[7]=1;canbus.rx.push_back(f);
+    f.data[3]=slave.armed;f.data[4]=slave.reason;f.data[5]=accepted;f.data[7]=pwmStatusOK;canbus.rx.push_back(f);
     for(unsigned half=0;half<2;half++){
         f={};f.can_id=half?CAN_ANGLES_B:CAN_ANGLES_A;f.can_dlc=8;f.data[0]=hbSeqTest;f.data[1]=(uint8_t)half;
         for(unsigned i=0;i<4;i++)f.data[2+i]=(uint8_t)(int8_t)slave.current[half*4+i];
         f.data[6]=(uint8_t)slave.token;f.data[7]=(uint8_t)(slave.token>>8);canbus.rx.push_back(f);
     }
     hbSeqTest++;
+    f={};f.can_id=CAN_CAPABILITIES;f.can_dlc=4;
+    f.data[0]=PROTOCOL_VERSION;f.data[1]=(uint8_t)slave.token;f.data[2]=(uint8_t)(slave.token>>8);f.data[3]=1;
+    canbus.rx.push_back(f);
 }
 static void run(unsigned duration,bool heartbeat=false){
     uint32_t end=mockTime+duration;
     while(mockTime<end){
         if(slave_watchdog(&slave,mockTime))assembly_reset(&assembly);
         if(mockTime%100==0){if(statusEnabled)status();if(heartbeat)Serial.feed(cmd("HB",epoch));}
+        if(active() && source==PC_PLAYBACK && mockTime%40==0){
+            char text[TEXT_CAP];size_t size=pose_text(&playbackTarget,text,sizeof(text));assert(size>0);text[size-1]=0;
+            Serial.feed(cmd(std::string("TRACK ")+std::string(text+5),epoch));
+        }
         loop();
         for(const auto &f:canbus.tx){
             if(f.can_id==CAN_STOP){slave_lock(&slave,LOCK_STOP);slave.heartbeat_seen=false;assembly_reset(&assembly);}
             else if(f.can_id==CAN_HEARTBEAT)slave_heartbeat(&slave,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],mockTime);
-            else if(f.can_id==CAN_MOVE){pose_t p;int n=assembly_feed(&assembly,f.data,f.can_dlc,slave.token,mockTime,&p);
-                if(n==1){assert(slave_accept_pose(&slave,&p,true,mockTime));accepted=assembly.sequence;}}
+            else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK){
+                motionFrames++;if(f.can_id==CAN_TRACK)trackFrames++;
+                pose_t p;int n=assembly_feed(&assembly,f.data,f.can_dlc,slave.token,mockTime,&p);
+                if(n==1){assert(f.can_id==CAN_TRACK?slave_accept_track(&slave,&p,true,mockTime):slave_accept_pose(&slave,&p,true,mockTime));accepted=assembly.sequence;}}
         }
         canbus.tx.clear();slave_step(&slave,mockTime);
     }
@@ -85,7 +97,8 @@ int main(){
     unsigned worstFirst=0,worstReach=0;
     for(unsigned phase: {0U,49U}){
         while(mockTime%100!=phase)run(1,true);
-        encoder0Raw=441; // +29.97 degrees => target +30
+        const int directions[]=ENCODER_DIRECTIONS;
+        encoder0Raw=(uint16_t)((100+directions[0]*341+4096)%4096); // Target +30 with configured direction.
         uint32_t began=mockTime,first=0;
         while(mockTime-began<1600 && slave.current[0]!=30){
             run(1,true);if(!first && slave.current[0]>0)first=mockTime-began;
@@ -112,6 +125,46 @@ int main(){
     run(300,true);assert(!active());
     Serial.feed(cmd("START ENCODER",epoch));run(4200,true);
     assert(active() && !homing && slave.armed);
+    Serial.feed("!\n");run(200,true);
+    unsigned framesBefore=motionFrames;
+    float held[8];memcpy(held,slave.position,sizeof(held));
+    Serial.feed(cmd("START RECORD_HOLD",epoch));
+    size_t recordLogAt=Serial.lines.size();run(1200,true);
+    assert(recordHold && active() && !slave.armed && !homing);
+    assert(motionFrames==framesBefore && !memcmp(held,slave.position,sizeof(held)));
+    unsigned samples=0,bytes=0;
+    for(size_t i=recordLogAt;i<Serial.lines.size();i++){
+        bytes+=(unsigned)Serial.lines[i].size();
+        if(Serial.lines[i].find("@R ")==0)samples++;
+    }
+    assert(samples>=50 && recordDrops==0 && bytes<12000); // <10kB/s at115200.
+    Serial.txFree=0;run(100,true);
+    assert(recordDrops>=4 && recordHold && motionFrames==framesBefore);
+    Serial.feed("!\n");run(200,true);assert(!recordHold && !active() && recordLogPending);
+    Serial.txFree=2048;run(2,true);assert(!recordLogPending);
+    unsigned uartLogs=0;
+    for(unsigned i=0;i<200;i++)Serial.feed("invalid\n");
+    size_t invalidLogAt=Serial.lines.size();run(200,true);
+    for(size_t i=invalidLogAt;i<Serial.lines.size();i++)if(Serial.lines[i].find("[UART] Bo ")==0)uartLogs++;
+    assert(uartLogs<=1 && !active()); // Burst errors cannot flood the UART log.
+    Serial.feed(cmd("START RECORD_HOLD",epoch));run(200,true);
+    pwmStatusOK=false;run(200,true);
+    assert(!active() && !strcmp(firstCause,"SLAVE_PWM_ERROR"));
+    pwmStatusOK=true;run(200,true);
+    Serial.feed(cmd("START RECORD_HOLD",epoch));run(200,true);
+    slave_init(&slave,(uint16_t)(slave.token+1));status();run(2,true);
+    assert(!active() && !strcmp(firstCause,"SLAVE_SESSION_CHANGED"));
+    run(200,true);
+    Serial.feed(cmd("START RECORD_FOLLOW",epoch));run(1200,true);
+    assert(homing && recordSequence==0);
+    run(3000,true);assert(!homing && recording() && recordSequence>10);
+    Serial.feed("!\n");run(200,true);
+    Serial.feed(cmd("START PLAYBACK",epoch));run(4200,true);
+    assert(active() && playbackReady && trackFrames>0);
+    playbackTarget.angle[0]=20;playbackTarget.angle[7]=10;run(300,true);
+    assert(slave.current[0]==20 && slave.current[7]==10 && slave.streaming);
+    Serial.feed("!\n");run(200,true);assert(!active() && !slave.armed && !slave.streaming);
+    Serial.feed(cmd("START ENCODER",epoch));run(4200,true);
     injectSensorError=true;run(40,true);assert(!active() && !strcmp(firstCause,"E3_MAG_WEAK"));
     injectSensorError=false;run(300,true);assert(!active());
     Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());
