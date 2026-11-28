@@ -51,6 +51,7 @@ void sendState(uint32_t now){
     s+=",\"slave\":";s+=(linkState.has_status && now-linkState.status_at<500U)?1:0;
     s+=",\"pwm\":";s+=linkState.pwm_ok?1:0;s+=",\"armed\":";s+=linkState.slave_armed?1:0;
     s+=",\"slaveReason\":";s+=linkState.slave_reason;s+=",\"zero\":";s+=encoder.count;
+    s+=",\"gripperScale\":";s+=encoder.gripper_scale;
     s+=",\"home\":";s+=homing?1:0;
     s+=",\"anglesFresh\":";s+=(hasAngles && now-anglesAt<500U)?1:0;
     s+=",\"valid\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=(unsigned)samples[i].result;}s+=']';
@@ -67,6 +68,10 @@ void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootID || c.epoch!=epoch || (seqSeen && !pc_newer(c.seq,lastSeq)))return;
     seqSeen=true;lastSeq=c.seq;ackSeq=c.seq;reply="REJECTED";
     if(c.op==PC_HB){if(active()){pcAt=now;reply="OK";}return;}
+    if(c.op==PC_GRIP_SCALE){
+        if(master_set_gripper_scale(&encoder,(float)c.gripper_scale_x100/100.0f))reply="OK";
+        return;
+    }
     if(c.op==PC_MOVE){
         if(active() && source==PC_MANUAL){manualPose=c.pose;manualPose.delay_ms=40;poseAt=now;reply="OK";}
         return;

@@ -20,7 +20,21 @@ static bool healthy(const as5600_sample_t s[7])
             || gain[i]<=0 || (direction[i]!=1 && direction[i]!=-1)) return false;
     return true;
 }
-void master_init(master_control_t *m) { memset(m,0,sizeof(*m)); m->mode=MASTER_ZERO; }
+void master_init(master_control_t *m) { memset(m,0,sizeof(*m)); m->mode=MASTER_ZERO;m->gripper_scale=1.0f; }
+bool master_set_gripper_scale(master_control_t *m,float scale)
+{
+    if(!isfinite(scale) || scale<0.1f || scale>10.0f)return false;
+    m->gripper_scale=scale;return true;
+}
+bool master_parse_gripper_scale(const char *command,size_t length,uint16_t *scale_x100)
+{
+    const size_t prefix=11;
+    if(length<=prefix || length>=prefix+24 || memcmp(command,"GRIP_SCALE ",prefix))return false;
+    char number[24];memcpy(number,command+prefix,length-prefix);number[length-prefix]=0;
+    char *end;float value=strtof(number,&end);
+    if(end==number || end!=number+length-prefix || !isfinite(value) || value<0.1f || value>10.0f)return false;
+    *scale_x100=(uint16_t)lroundf(value*100.0f);return true;
+}
 void master_watchdog(master_control_t *m, uint32_t now)
 {
     if (m->mode==MASTER_RUN && m->sampled && (uint32_t)(now-m->last_sample)>WATCHDOG_MS)
@@ -52,6 +66,7 @@ void master_sample(master_control_t *m, const as5600_sample_t s[7], uint32_t now
     }
     for (unsigned i=0;i<7;++i) {
         float angle=delta(s[i].raw,m->zero[i])*360.0f/4096.0f*direction[i]*gain[i];
+        if(i==6)angle*=m->gripper_scale;
         if (!isfinite(angle)) {m->mode=MASTER_FAULT;return;}
         if (angle<lower[i]) angle=(float)lower[i];
         if (angle>upper[i]) angle=(float)upper[i];

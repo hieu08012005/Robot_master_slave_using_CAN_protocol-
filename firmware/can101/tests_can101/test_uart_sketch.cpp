@@ -9,11 +9,13 @@ static uint8_t accepted=0,hbSeqTest=0;
 static uint32_t pcSeq=0;
 static bool injectSensorError=false,statusEnabled=true;
 static uint16_t encoder0Raw=100;
+static uint16_t gripperRaw=100;
 extern "C" bool platform_esp32_init(parallel_i2c_io_t*){return true;}
 extern "C" bool parallel_i2c_init(parallel_i2c_t*,const parallel_i2c_io_t*,uint8_t,uint32_t,uint32_t){return true;}
 extern "C" void as5600_read_all(parallel_i2c_t*,as5600_sample_t out[7]){
     for(unsigned i=0;i<7;i++){out[i].raw=100;out[i].result=AS5600_OK;}
     out[0].raw=encoder0Raw;
+    out[6].raw=gripperRaw;
     if(injectSensorError)out[2].result=AS5600_MAGNET_WEAK;
 }
 extern "C" const char *as5600_result_text(as5600_result_t){return "MAG_WEAK";}
@@ -55,6 +57,13 @@ int main(){
     assert(Serial.lines.size()==count); // Congested UART drops status, never waits in control loop.
     Serial.txFree=2048;sendState(mockTime);assert(Serial.lines.size()==count+1);
     assert(!active() && !slave.armed && encoder.count==50); // boot never runs
+    const auto scaleCommand=cmd("GRIP_SCALE 3.00",epoch);
+    Serial.feed(scaleCommand);run(200);
+    assert(encoder.gripper_scale==3 && !active() && !slave.armed);
+    Serial.feed(cmd("GRIP_SCALE nan",epoch));run(20);
+    assert(encoder.gripper_scale==3 && !active());
+    Serial.feed(cmd("GRIP_SCALE 4.00",epoch-1));run(20);
+    assert(encoder.gripper_scale==3);
     auto start=cmd("START AUTO",epoch);Serial.feed(start);run(4500,true);
     assert(active() && slave.armed && !homing);
     assert(slave.target.delay_ms==40); // AUTO remains slow.
@@ -65,6 +74,11 @@ int main(){
     run(600,false);assert(!active() && !strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT"));
     run(700);assert(!strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT")); // Slave STOP cannot overwrite root cause
     Serial.feed(cmd("START ENCODER",epoch));run(4200,true);assert(active() && !homing);
+    gripperRaw=214;run(1000,true);
+    assert(slave.target.angle[7]==30 && slave.current[7]==30);
+    gripperRaw=100;run(1000,true);assert(slave.current[7]==0);
+    Serial.feed(scaleCommand);run(20,true); // Old PC sequence cannot change scale.
+    assert(encoder.gripper_scale==3);
     assert(slave.target.delay_ms==20);
     // Measure from an encoder change through the actual sketch, CAN assembly,
     // and slave stepping. Fake hardware costs zero time: a software baseline only.

@@ -1,5 +1,13 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+## Scale encoder kẹp từ app — 28/11/2026
+
+App Robot6DOF mới có nhóm **Biên độ encoder kẹp**, ô hệ số và nút **Áp dụng scale**. Kết nối UART, nhập hệ số rồi bấm áp dụng. Dòng “Master đang áp dụng ×…” lấy từ telemetry xác nhận của ESP32. Chọn chế độ **Theo7 encoder** để dùng hệ số này cho kẹp.
+
+Khoảng chỉnh0,10…10,00, mặc định1,00 sau reset master. Ví dụ×3 đổi góc bóp khoảng10° thành góc lệnh khoảng30°. Công thức E7 là góc tương đối zero × chiều encoder × `ENCODER_GAINS[6]` × scale giao diện, sau đó chặn góc J7 trong[-76,87] theo cấu hình hiện tại. Scale điều chỉnh biên độ ánh xạ, `SPEED_SCALE` ở Uno điều chỉnh thời gian chuyển động. Hệ số chỉ nằm trong RAM, cần áp dụng lại sau reset. Đổi scale khi đang theo encoder sẽ tạo đích kẹp mới ở lần lấy mẫu tiếp theo. S-curve slave xử lý đích theo lịch đang dùng. Hệ số không thay đổi zero hoặc bật lại chuyển động đã khóa.
+
+Nạp `code_master_uart_101.ino` mới cho ESP32-S3 và dùng EXE Robot6DOF đã build lại. Bản app mới vẫn đọc được telemetry master cũ nhưng tắt nút áp dụng nếu thiếu trường hỗ trợ. Khi nạp lại, kiểm tra các tùy chỉnh `ENCODER_DIRECTIONS` bạn đã dùng cho robot.
+
 **28/11/2026:** dòng `[SLAVE SESSION]` được giữ lại trong bộ nhớ khi UART chưa đủ chỗ rồi gửi sau, thay vì bỏ mất. Nguyên nhânreason được lưu ngay tại lần đổi phiên, các status STOP sau đó không ghi đè bản ghi này. Uno mới sửa snapshot CH1/CH2 để tránh gửi telemetry J2 khác J1 trong khoảng cập nhật PWM lệch nhau một vòng lặp. Nạp cả hai firmware để có bản telemetry và log mới. App tiếp tục kiểm tra J2=J1 và XOR.
 
 **27/11/2026:** master bổ sung log `[SLAVE SESSION] old -> new reason=N CAN=0xNN PWM=N` khi mã phiên slave đổi trong lúc START/chạy, nếu đủ chỗ TX UART. reason1 khởi động,2 STOP,3 watchdog,4 CAN/gói MOVE,6 PWM. Cần nạp lại master để có log này. Uno S-curve mới sửa tốc độ I²C bị thư viện reset, chia giao dịch PWM để phục vụ CAN giữa các lần ghi và log nguyên nhân khóa đầu tiên. Xem [bản sửa slave](../code_slave_101/README.md). Các ghi chú bước1° dưới đây là lịch sử trước S-curve.
@@ -22,10 +30,12 @@ ASCII, LF kết thúc, CR trước LF được bỏ qua. `@payload*XX\n`, XX là
 @C boot epoch seq START AUTO*XX\n
 @C boot epoch seq HB*XX\n
 @C boot epoch seq MOVE J0 J1 J2 J3 J4 J5 J6 J7 40*XX\n
+@C boot epoch seq GRIP_SCALE 3.00*XX\n
 !
 ```
 
 - Lấy boot/epoch hiện tại từ telemetry. Tất cả là uint32; seq tăng, so sánh vòng nửa miền. Boot sinh ngẫu nhiên khi khởi động; epoch đổi khi khóa hoặc STOP. Khung phiên cũ/seq trùng/lùi bị bỏ qua.
+- GRIP_SCALE nhận số hữu hạn0,1…10, giữ độ phân giải0,01. Áp dụng khi đang khóa hoặc chạy, dùng cùng checksum/boot/epoch/seq. Lệnh cấu hình không tạo phiên chạy và không thay heartbeat. Telemetry có thêm trường số tùy chọn `gripperScale` là hệ số đang áp dụng. App dùng một mailbox đích mới nhất cho cấu hình, hủy lệnh chưa gửi khi STOP/ngắt kết nối/đổi phiên/dữ liệu cũ. Kết nối lại không tự phát lại scale.
 - START chỉ nhận khi slave locked, status mới <300 ms, PWM/CAN tốt. ENCODER cần zero=50 và cảm biến tốt; các test không phụ thuộc encoder.
 - Byte **!** là STOP vô điều kiện, không cần checksum, có hiệu lực kể cả giữa khung. App phát `!\n`. Trong trạng thái LOCKED master tiếp tục phát STOP CAN mỗi 50 ms.
 - App gửi HB mỗi 100 ms khi đã yêu cầu START. Master khóa khi quá 500 ms không có HB hợp lệ. Chế độ MANUAL yêu cầu MOVE mới trong 500 ms sau HOME; chỉ giữ giá trị mới nhất, không hàng đợi chuyển động. MOVE không thay HB.

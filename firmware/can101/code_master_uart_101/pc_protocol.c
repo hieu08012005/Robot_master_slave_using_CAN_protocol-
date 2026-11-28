@@ -1,4 +1,5 @@
 #include "pc_protocol.h"
+#include "master_control.h"
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -21,6 +22,9 @@ bool pc_parse(const char *line,pc_command_t *out){
     memset(out,0,sizeof(*out));
     if(!number(&p,&out->boot)||!number(&p,&out->epoch)||!number(&p,&out->seq))return false;
     if(!strcmp(p,"HB")){out->op=PC_HB;return true;}
+    if(master_parse_gripper_scale(p,strlen(p),&out->gripper_scale_x100)){
+        out->op=PC_GRIP_SCALE;return true;
+    }
     if(!strncmp(p,"START ",6)){
         out->op=PC_START;p+=6;
         if(!strcmp(p,"ENCODER"))out->mode=PC_ENCODER;

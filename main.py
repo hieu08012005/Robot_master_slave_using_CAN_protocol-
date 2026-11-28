@@ -2115,6 +2115,10 @@ def can_decode(line):
             raise ValueError("Sai trạng thái lỗi")
     if any(not isinstance(d.get(k), str) or len(d[k]) > 64 for k in ("why", "reply")):
         raise ValueError("Sai thông báo robot")
+    if "gripperScale" in d:
+        value = d["gripperScale"]
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
+            raise ValueError("Sai scale encoder kẹp")
     return d
 
 
@@ -2136,6 +2140,7 @@ class CanSession:
         self.sent_at = 0.0
         self.requested_at = 0.0
         self.selected = "ENCODER"
+        self.pending_scale = None
 
     def connect(self, online):
         with self.lock:
@@ -2152,6 +2157,7 @@ class CanSession:
             self.start_sent = None
             self.waiting = False
             self.pose = (0,) * 7
+            self.pending_scale = None
             self.generation += 1
 
     def stop(self):
@@ -2188,7 +2194,9 @@ class CanSession:
                 return False
             if mode == "ENCODER" and (d["zero"] != 50 or any(d["valid"])):
                 return False
+            pending_scale = self.pending_scale
             self.cancel()
+            self.pending_scale = pending_scale
             self.pending_start = mode
             self.selected = mode
             self.lease = self.waiting = True
@@ -2202,6 +2210,16 @@ class CanSession:
             if not self.lease or self.waiting or self.selected != "MANUAL":
                 return False
             self.pose = values
+            return True
+
+    def set_gripper_scale(self, value, now=None):
+        now = time.monotonic() if now is None else now
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
+            return False
+        with self.lock:
+            if not self.online or not self.data or now-self.seen > WATCHDOG or "gripperScale" not in self.data:
+                return False
+            self.pending_scale = round(value, 2)
             return True
 
     def snapshot(self):
@@ -2219,21 +2237,28 @@ class CanSession:
             if self.lease and (now-self.seen > WATCHDOG or (self.waiting and now-self.requested_at > 1.0)):
                 self.cancel()
                 return self.generation, [b"!\n"]
-            if not self.lease or not self.data:
+            if not self.data or now-self.seen > WATCHDOG:
+                self.pending_scale = None
                 return self.generation, []
             def pack(op):
                 self.seq = (self.seq+1) & 0xffffffff
                 return can_frame(f'C {self.data["boot"]} {self.data["epoch"]} {self.seq} {op}')
+            result = []
+            if self.pending_scale is not None:
+                result.append(pack(f"GRIP_SCALE {self.pending_scale:.2f}"))
+                self.pending_scale = None
+            if not self.lease:
+                return self.generation, result
             if self.pending_start:
-                result = pack("START " + self.pending_start)
+                result.append(pack("START " + self.pending_start))
                 self.start_sent = self.seq
                 self.pending_start = None
                 self.sent_at = now
-                return self.generation, [result]
+                return self.generation, result
             if now-self.sent_at < 0.1:
-                return self.generation, []
+                return self.generation, result
             self.sent_at = now
-            result = [pack("HB")]
+            result.append(pack("HB"))
             if not self.waiting and self.selected == "MANUAL":
                 result.append(pack(encode_move(self.pose, 40).decode().strip()))
             return self.generation, result
@@ -2372,6 +2397,7 @@ class CanDemoUart:
         self.running = False
         self.source = "MANUAL"
         self.angles = [0]*8
+        self.gripper_scale = 1.0
 
     @property
     def in_waiting(self):
@@ -2384,7 +2410,7 @@ class CanDemoUart:
                      reply="OK", why="NONE" if self.running else "BOOT", source=self.source,
                      state="RUNNING" if self.running else "LOCKED", can=1, err=0, slave=1, pwm=1,
                      armed=int(self.running), slaveReason=0, zero=50, home=0, anglesFresh=1,
-                     valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles)
+                     valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale)
             self.buffer.extend(can_frame(json.dumps(d, separators=(",", ":"))))
         data = bytes(self.buffer[:size]); del self.buffer[:size]
         if not data:
@@ -2402,6 +2428,8 @@ class CanDemoUart:
                 self.running = True; self.source = text[5]
             elif text[4] == "MOVE":
                 self.angles = list(map(int, text[5:13]))
+            elif text[4] == "GRIP_SCALE":
+                self.gripper_scale = float(text[5])
         return len(frame)
 
     def close(self):
@@ -2431,6 +2459,7 @@ class CanWindow(QMainWindow):
         self.last_image = None
         self.frame_time = 0
         self.demo = None
+        self.requested_scale = None
         self._ui(load_viewer)
         self.tick = QTimer(self); self.tick.setInterval(50); self.tick.timeout.connect(self.refresh); self.tick.start()
         self.debounce = QTimer(self); self.debounce.setSingleShot(True); self.debounce.setInterval(100); self.debounce.timeout.connect(self.submit_pose)
@@ -2491,6 +2520,22 @@ class CanWindow(QMainWindow):
         self.camera_id = QSpinBox(); self.camera_id.setRange(-1, 15); camrow.addWidget(self.camera_id)
         self.camera_button = QPushButton("Bật camera"); self.camera_button.clicked.connect(self.toggle_camera); camrow.addWidget(self.camera_button)
         right = QWidget(); rl = QVBoxLayout(right); split.addWidget(right); split.setSizes([850, 500])
+        scale_box = QGroupBox("Biên độ encoder kẹp")
+        scale_layout = QVBoxLayout(scale_box)
+        scale_row = QHBoxLayout()
+        self.gripper_scale = QDoubleSpinBox()
+        self.gripper_scale.setRange(0.1, 10.0); self.gripper_scale.setDecimals(2)
+        self.gripper_scale.setSingleStep(0.1); self.gripper_scale.setValue(1.0)
+        self.gripper_scale.setPrefix("× ")
+        self.scale_button = QPushButton("Áp dụng scale")
+        self.scale_button.setEnabled(False); self.scale_button.clicked.connect(self.apply_gripper_scale)
+        scale_row.addWidget(self.gripper_scale); scale_row.addWidget(self.scale_button)
+        scale_layout.addLayout(scale_row)
+        self.scale_status = QLabel("Chờ master xác nhận hệ số đang áp dụng.")
+        self.scale_status.setWordWrap(True); scale_layout.addWidget(self.scale_status)
+        scale_note = QLabel("×3: bóp 10° → lệnh kẹp khoảng 30°, tới giới hạn góc. Reset master đưa scale về ×1.")
+        scale_note.setWordWrap(True); scale_layout.addWidget(scale_note)
+        rl.addWidget(scale_box)
         self.pose_box = QGroupBox("Test thủ công • 1°/40 ms • J2 = J1"); form = QGridLayout(self.pose_box)
         self.spins = []
         for i, ((joint, name, _, _), (lo, hi)) in enumerate(zip(MOVE_JOINTS, CAN_LIMITS)):
@@ -2559,7 +2604,8 @@ class CanWindow(QMainWindow):
     def connection_changed(self, online):
         self.connect_button.setText("Ngắt kết nối" if online else "Kết nối")
         self.connect_button.setEnabled(not self.closing and online)
-        if not online: self.debounce.stop()
+        if not online:
+            self.debounce.stop(); self.requested_scale = None
 
     def serial_done(self):
         w, self.serial_worker = self.serial_worker, None
@@ -2576,7 +2622,17 @@ class CanWindow(QMainWindow):
             self.log("Chưa thể START: kiểm tra dữ liệu mới, CAN, PWM, trạng thái khóa; chế độ encoder cần zero 50/50")
 
     def stop_robot(self):
-        self.debounce.stop(); self.session.stop(); self.log("Đã yêu cầu STOP; chờ trạng thái LOCKED từ master")
+        self.debounce.stop(); self.requested_scale = None
+        self.session.stop(); self.log("Đã yêu cầu STOP; chờ trạng thái LOCKED từ master")
+
+    def apply_gripper_scale(self):
+        value = self.gripper_scale.value()
+        if self.session.set_gripper_scale(value):
+            d, _, _, _ = self.session.snapshot()
+            self.requested_scale = (value, d["boot"], d["epoch"])
+            self.log(f"Đã yêu cầu scale encoder kẹp ×{value:.2f}; chờ master xác nhận")
+        else:
+            self.log("Chưa gửi scale: cần dữ liệu UART mới và firmware master hỗ trợ scale kẹp")
 
     def pose_edited(self):
         if not self.closing: self.debounce.start()
@@ -2618,6 +2674,20 @@ class CanWindow(QMainWindow):
         if self.closing: return
         d, seen, lease, waiting = self.session.snapshot()
         fresh = d is not None and time.monotonic()-seen <= WATCHDOG
+        scale_supported = bool(fresh and "gripperScale" in d)
+        self.scale_button.setEnabled(scale_supported)
+        if scale_supported:
+            current_scale = d["gripperScale"]
+            if self.requested_scale and self.requested_scale[1:] != (d["boot"], d["epoch"]):
+                self.requested_scale = None
+            if self.requested_scale and abs(current_scale-self.requested_scale[0]) < 0.005:
+                self.log(f"Master đã áp dụng scale encoder kẹp ×{current_scale:.2f}")
+                self.requested_scale = None
+            suffix = " • đang chờ hệ số mới" if self.requested_scale else ""
+            self.scale_status.setText(f"Master đang áp dụng ×{current_scale:.2f}" + suffix)
+        else:
+            self.requested_scale = None
+            self.scale_status.setText("Cần nạp master UART mới hỗ trợ scale kẹp." if fresh else "Chưa có dữ liệu scale mới từ master.")
         self.connection_label.setText("● UART101 đang cập nhật" if fresh else "● Chưa có dữ liệu mới / mất kết nối")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
@@ -2743,6 +2813,8 @@ def setup_can_smoke(window):
                 window.exit_code = 1; timer.stop(); window.close(); return
             window.mode.setCurrentIndex(1); window.start_robot(); phase = 1
         elif phase == 1 and d["state"] == "RUNNING" and not waiting:
+            window.gripper_scale.setValue(3.0); window.apply_gripper_scale(); phase = 4
+        elif phase == 4 and d.get("gripperScale") == 3.0:
             for spin, value in zip(window.spins, (1, 2, -3, 4, -5, 6, 7)): spin.setValue(value)
             window.submit_pose(); phase = 2
         elif phase == 2 and window.viewer_pose == [1, 2, -3, 4, -5, 6, 7]:
@@ -2750,7 +2822,7 @@ def setup_can_smoke(window):
             window.stop_robot(); stopped_at = time.monotonic(); phase = 3
         elif phase == 3 and d["state"] == "LOCKED" and time.monotonic()-stopped_at > .7:
             stop_index = next((i for i,x in enumerate(window.demo.writes) if x.startswith(b"!")), -1)
-            ok = stop_index >= 0 and not any(b"START" in x or b"MOVE" in x for x in window.demo.writes[stop_index+1:])
+            ok = stop_index >= 0 and not any(b"START" in x or b"MOVE" in x or b"GRIP_SCALE" in x for x in window.demo.writes[stop_index+1:])
             window.exit_code = 0 if ok else 1
             LOG.info("SMOKE_TEST CAN %s: manual START, no TX on connect, checked UART, slave WebGL pose, local camera, STOP latch", "PASS" if ok else "FAIL")
             timer.stop(); window.close()

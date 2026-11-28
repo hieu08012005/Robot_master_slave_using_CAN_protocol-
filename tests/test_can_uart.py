@@ -68,6 +68,41 @@ class CanProtocolTests(unittest.TestCase):
         self.assertFalse(s.start("ENCODER", 1.2))
         self.assertTrue(s.start("AUTO", 1.2))
 
+    def test_gripper_scale_backward_compatibility_and_validation(self):
+        self.assertNotIn("gripperScale", r.can_decode(r.can_frame(json.dumps(state()))))
+        for value in (0.1, 1, 3.25, 10):
+            self.assertEqual(r.can_decode(r.can_frame(json.dumps(state(gripperScale=value))))["gripperScale"], value)
+        for value in (0, 11, True, "3", float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                r.can_decode(r.can_frame(json.dumps(state(gripperScale=value))))
+        self.assertFalse(self.session().set_gripper_scale(3, 1.1))
+
+    def test_scale_latest_mailbox_and_start_remains_explicit(self):
+        s = self.session(); s.update(state(t=200, gripperScale=1), 1.1)
+        self.assertTrue(s.set_gripper_scale(2, 1.2))
+        self.assertTrue(s.set_gripper_scale(3, 1.2))
+        commands = s.commands(1.2)[1]
+        self.assertEqual(len(commands), 1)
+        self.assertIn(b"GRIP_SCALE 3.00", commands[0])
+        self.assertFalse(s.lease)
+        self.assertEqual(s.commands(1.3)[1], [])
+        self.assertTrue(s.set_gripper_scale(4, 1.3))
+        self.assertTrue(s.start("ENCODER", 1.3))
+        commands = s.commands(1.3)[1]
+        self.assertIn(b"GRIP_SCALE 4.00", commands[0])
+        self.assertIn(b"START ENCODER", commands[1])
+
+    def test_pending_scale_canceled_on_stop_reconnect_epoch_and_stale(self):
+        for action in ("stop", "reconnect", "epoch", "stale"):
+            s = self.session(); s.update(state(t=200, gripperScale=1), 1.1)
+            self.assertTrue(s.set_gripper_scale(3, 1.2))
+            if action == "stop": s.stop()
+            elif action == "reconnect": s.connect(False); s.connect(True)
+            elif action == "epoch": s.update(state(t=300, epoch=2, gripperScale=1), 1.3)
+            commands = s.commands(2 if action == "stale" else 1.4)[1]
+            self.assertFalse(any(b"GRIP_SCALE" in c for c in commands))
+            self.assertIsNone(s.pending_scale)
+
 
 class CanWorkerTests(unittest.TestCase):
     def test_worker_and_disconnect_stop(self):

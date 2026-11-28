@@ -306,6 +306,8 @@ Nếu cần chẩn đoán bản đóng gói, build tạm bản có console:
 
 ## Slave CAN với S-curve
 
+**Scale kẹp28/11/2026:** app laptop UART có ô **Biên độ encoder kẹp** và nút **Áp dụng scale**, phạm vi×0,1…×10. Dùng ở chế độ **Theo7 encoder**. Ví dụ×3 biến góc bóp master10° thành lệnh kẹp khoảng30° trước giới hạn. App hiển thị hệ số ESP32 đã xác nhận. Nạp [master UART mới](firmware/can101/code_master_uart_101/README.md) rồi chạy `dist/Robot6DOF.exe` mới. Hệ số trở về×1 sau reset master và cần áp dụng lại. Firmware cũ vẫn xem được dữ liệu, cần nâng cấp để bật tính năng scale.
+
 **28/11/2026:** Uno sửa thời điểm chụp telemetry hai servo vai để tránh khung `Sai 8 góc slave/J2` do cập nhật PWM từng kênh. Master UART giữ lại log nguyên nhân đổi session khi TX đang nghẽn và gửi sau. Nạp lại Uno/master để có thay đổi, xem hướng dẫn firmware bên dưới.
 
 **27/11/2026:** sửa nguy cơ mất CAN lúc chuyển HOME sang bám encoder bằng cách phục hồi I²C400 kHz sau `pwm.begin()` và đọc CAN giữa từng lần ghi PWM. Uno bổ sung log nguyên nhân khóa đầu tiên, master UART có log mãreason khi session đổi. Nạp lại Uno để có bản sửa và master để có chẩn đoán chi tiết trong app.
