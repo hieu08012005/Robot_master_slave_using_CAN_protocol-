@@ -1,5 +1,13 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+## Telemetry hai servo vai — 28/11/2026
+
+Bản ghi PWM từng kênh27/11 có thể chụp `outputPosition` giữa hai lần ghi CH1/CH2. Khi hai giá trị làm tròn nằm hai phía của mốc1°, snapshot gửi lên app có J2 khác J1 và bị app từ chối với thông báo `Sai 8 góc slave/J2`. Bản mới chỉ bắt đầu snapshot khi hai góc lệnh đã xuất của vai nhất quán, rồi giữ cả tám góc cho hai mảnh CAN. Nếu chưa nhất quán, bỏ lượt telemetry góc đó, vẫn phục vụ status, STOP và watchdog. Đây là cách chọn thời điểm chụp, không sao chép góc một servo vào góc servo còn lại. Nếu sau khi dừng hai góc thực sự khác nhau, không phát snapshot góc mới cho tới khi có cặp nhất quán, master sẽ hết hạn cờ `anglesFresh` theo thời gian hiện có.
+
+Nạp lại Uno để có bản sửa này. Master UART28/11 giữ log `[SLAVE SESSION]` trong một bản ghi chờ nhỏ khi TX nghẽn, rồi gửi khi đủ chỗ. Mãreason được chụp tại lúc đổi phiên để status STOP sau đó không ghi đè nguyên nhân ban đầu. Cần nạp lại master để có log bền hơn. Lỗi checksum UART vẫn bị từ chối như trước, nguyên nhân vật lý cần log/đo riêng. Các cảnh báo telemetry không đủ chứng minh nguyên nhân khóa do đổi phiên.
+
+Kiểm thử sketch Uno thật với ngoại vi giả lập xác nhận không phát snapshot khi CH1/CH2 lệch tạm thời, gửi lại khi nhất quán và giữ snapshot qua hai mảnh. Đã thử chuyển động/đảo chiều vai trong3000 vòng kiểm tra với lịch PWM và telemetry thực của sketch. Test master kiểm tra log đổi phiên vẫn giữ reasonCAN khi UART nghẽn và status STOP tới sau. Build Uno dùng15444 byte flash,854 byte RAM tĩnh. Chưa nạp hoặc kiểm chứng trên robot thật.
+
 ## Sửa dừng khi hết HOME — 27/11/2026
 
 Đã xác định lỗi cấu hình I²C trong source: `pwm.begin()` gọi `Adafruit_I2CDevice::begin()` rồi `Wire.begin()`, đưa Uno AVR trở về100 kHz sau lệnh400 kHz trước đó. Bản sửa đặt400 kHz sau `pwm.begin()`. Slave ghi tối đa một kênh PWM mỗi vòng lặp theo lượt, đọc CAN và kiểm tra STOP/watchdog giữa các giao dịch. Giá trị PWM trùng được bỏ qua. Các góc lệnh S-curve vẫn cập nhật mỗi15 ms. Telemetry lấy góc của kênh đã được xuất PWM. Khi khóa, hủy mask chờ và giữ góc lệnh cuối của từng kênh đã xuất.

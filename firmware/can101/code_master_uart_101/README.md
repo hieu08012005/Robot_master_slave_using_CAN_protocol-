@@ -1,5 +1,7 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+**28/11/2026:** dòng `[SLAVE SESSION]` được giữ lại trong bộ nhớ khi UART chưa đủ chỗ rồi gửi sau, thay vì bỏ mất. Nguyên nhânreason được lưu ngay tại lần đổi phiên, các status STOP sau đó không ghi đè bản ghi này. Uno mới sửa snapshot CH1/CH2 để tránh gửi telemetry J2 khác J1 trong khoảng cập nhật PWM lệch nhau một vòng lặp. Nạp cả hai firmware để có bản telemetry và log mới. App tiếp tục kiểm tra J2=J1 và XOR.
+
 **27/11/2026:** master bổ sung log `[SLAVE SESSION] old -> new reason=N CAN=0xNN PWM=N` khi mã phiên slave đổi trong lúc START/chạy, nếu đủ chỗ TX UART. reason1 khởi động,2 STOP,3 watchdog,4 CAN/gói MOVE,6 PWM. Cần nạp lại master để có log này. Uno S-curve mới sửa tốc độ I²C bị thư viện reset, chia giao dịch PWM để phục vụ CAN giữa các lần ghi và log nguyên nhân khóa đầu tiên. Xem [bản sửa slave](../code_slave_101/README.md). Các ghi chú bước1° dưới đây là lịch sử trước S-curve.
 
 Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Dùng Uno `code_slave_101` bản sàn bước 20 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash sketch master lên Uno.

@@ -85,8 +85,12 @@ int main(){
              <<" ms; target reached="<<worstReach<<" ms"<<std::endl;
     assert(worstFirst<=120 && worstReach<=750);
     // A slave fault stays latched and exposes its status cause in the UART log.
+    Serial.txFree=0;
     assert(slave_lock(&slave,LOCK_CAN));status();run(2,true);
     assert(!active() && !strcmp(firstCause,"SLAVE_SESSION_CHANGED"));
+    assert(sessionLogPending); // Preserve original reason while UART is full.
+    run(200,true); // Later STOP status must not overwrite the captured CAN cause.
+    Serial.txFree=2048;run(2,true);assert(!sessionLogPending);
     bool sawSessionReason=false;
     for(const auto &line:Serial.lines)
         if(line.find("[SLAVE SESSION]")!=std::string::npos && line.find("reason=4")!=std::string::npos)sawSessionReason=true;

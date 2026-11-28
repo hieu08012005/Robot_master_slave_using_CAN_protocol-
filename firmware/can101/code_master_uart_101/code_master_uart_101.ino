@@ -21,6 +21,9 @@ pc_mode_t source=PC_ENCODER;
 pose_t manualPose;
 bool canOK=false,sensorsOK=false,seqSeen=false,hasAngles=false,halfAngles=false;
 bool homing=false,homeTiming=false;
+bool sessionLogPending=false;
+uint16_t sessionLogOld=0,sessionLogNew=0;
+uint8_t sessionLogReason=0,sessionLogCAN=0,sessionLogPWM=0;
 uint8_t canError=0,angleSeq=0;
 int8_t angles[8]={},partialAngles[8]={};
 uint32_t bootID=0,epoch=1,lastSeq=0,ackSeq=0,pcAt=0,poseAt=0,bootAt=0,sampleAt=0,telemetryAt=0,anglesAt=0,homeAt=0,startAt=0;
@@ -121,11 +124,10 @@ void loop(){
                 if(test_master_status(&linkState,f.data,now)){
                     if(oldStatus && oldToken!=linkState.token){hasAngles=false;halfAngles=false;}
                     if(wasActive && !active()){
-                        if(oldToken!=linkState.token && Serial.availableForWrite()>=128){
-                            Serial.printf("[SLAVE SESSION] %u -> %u reason=%u CAN=0x%02X PWM=%u\n",
-                                (unsigned)oldToken,(unsigned)linkState.token,
-                                (unsigned)linkState.slave_reason,(unsigned)linkState.slave_error,
-                                (unsigned)linkState.pwm_ok);
+                        if(oldToken!=linkState.token && !sessionLogPending){
+                            sessionLogOld=oldToken;sessionLogNew=linkState.token;
+                            sessionLogReason=linkState.slave_reason;sessionLogCAN=linkState.slave_error;
+                            sessionLogPWM=linkState.pwm_ok;sessionLogPending=true;
                         }
                         const char *why=linkState.reason==TEST_SESSION_CHANGED?"SLAVE_SESSION_CHANGED":
                             linkState.slave_error?"SLAVE_CAN_ERROR":!linkState.pwm_ok?"SLAVE_PWM_ERROR":"SLAVE_LOCKED";
@@ -170,6 +172,12 @@ void loop(){
     if(wasActive && !active()){trip(linkState.reason==TEST_STATUS_TIMEOUT?"SLAVE_STATUS_TIMEOUT":"CAN_PACKET_TIMEOUT",true);have=false;}
     if(linkState.abort_motion){if(canOK)canbus.abortMotion();linkState.abort_motion=false;}
     if(canOK && have && canbus.send(frame.id,frame.data,frame.length,frame.kind==TEST_SEND_STOP))test_master_sent(&linkState,&frame,millis());
+    if(sessionLogPending && Serial.availableForWrite()>=128){
+        Serial.printf("[SLAVE SESSION] %u -> %u reason=%u CAN=0x%02X PWM=%u\n",
+            (unsigned)sessionLogOld,(unsigned)sessionLogNew,
+            (unsigned)sessionLogReason,(unsigned)sessionLogCAN,(unsigned)sessionLogPWM);
+        sessionLogPending=false;
+    }
     if(now-telemetryAt>=100U){telemetryAt=now;sendState(now);}
     delay(1);
 }

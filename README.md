@@ -306,6 +306,8 @@ Nếu cần chẩn đoán bản đóng gói, build tạm bản có console:
 
 ## Slave CAN với S-curve
 
+**28/11/2026:** Uno sửa thời điểm chụp telemetry hai servo vai để tránh khung `Sai 8 góc slave/J2` do cập nhật PWM từng kênh. Master UART giữ lại log nguyên nhân đổi session khi TX đang nghẽn và gửi sau. Nạp lại Uno/master để có thay đổi, xem hướng dẫn firmware bên dưới.
+
 **27/11/2026:** sửa nguy cơ mất CAN lúc chuyển HOME sang bám encoder bằng cách phục hồi I²C400 kHz sau `pwm.begin()` và đọc CAN giữa từng lần ghi PWM. Uno bổ sung log nguyên nhân khóa đầu tiên, master UART có log mãreason khi session đổi. Nạp lại Uno để có bản sửa và master để có chẩn đoán chi tiết trong app.
 
 Firmware Uno `firmware/can101/code_slave_101` dùng nội suy S-curve bậc5 từ27/11/2026. Chỉnh `SPEED_SCALE` trong `slave_config.h` rồi nạp lại Uno, mặc định `1.5f`. Tay tăng tốc và hãm theo đường cong, kẹp chạy sau tay. Một đoạn đang chạy hoàn thành trước khi lấy đích mới nhất, vì vậy bám encoder liên tục có thêm độ trễ theo chiều dài đoạn. STOP và watchdog500 ms vẫn được xử lý trong lúc nội suy. Xem công thức thời gian, cách nhận đích và kết quả kiểm thử trong [hướng dẫn slave](firmware/can101/code_slave_101/README.md).

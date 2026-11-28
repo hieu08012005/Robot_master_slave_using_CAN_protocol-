@@ -29,16 +29,52 @@ static void keepalive(){
     assert(slave_pose(&state,&state.target,mockTime));
 }
 
+static void coherentTelemetry(){
+    canbus.tx.clear();telemetryPhase=0;
+    outputPosition[1]=10;outputPosition[2]=9;
+    sendAngles(mockTime);
+    assert(canbus.tx.empty() && telemetryPhase==0);
+    // Once both shoulders agree, transmit the actual snapshot unchanged.
+    outputPosition[2]=10;
+    sendAngles(mockTime+20);
+    assert(canbus.tx.size()==1 && telemetryPhase==1);
+    assert(canbus.tx.back().data[3]==10 && canbus.tx.back().data[4]==10);
+    outputPosition[3]=25; // Second half must still use the captured pose.
+    sendAngles(mockTime+40);
+    assert(canbus.tx.size()==2 && telemetryPhase==0);
+    assert(telemetryPose[3]==0);
+    for(unsigned i=0;i<8;i++)outputPosition[i]=0;
+    canbus.tx.clear();
+}
+
+static void checkTelemetryPairs(){
+    for(const auto &frame:canbus.tx){
+        if(frame.can_id==CAN_ANGLES_A)assert(frame.data[3]==frame.data[4]);
+    }
+    canbus.tx.clear();
+}
+
 int main(){
     setup();
     assert(Wire.clock==400000); // PWM library begin deliberately resets it.
     assert(mockOE==HIGH && !state.armed && mockWrites==8);
+    coherentTelemetry();
     unsigned writes=mockWrites;writeJoint(0);assert(mockWrites==writes);
     arm();
     for(unsigned n=0;n<12;n++){
         writes=mockWrites;mockTime+=15;keepalive();loop();
         assert(mockWrites-writes<=1); // CAN polled between PWM transactions.
+        checkTelemetryPairs();
     }
+    // Exercise all telemetry phases while both shoulder duties cross many
+    // integer boundaries, including reversals and a newer goal during motion.
+    for(unsigned n=0;n<3000;n++){
+        mockTime++;keepalive();loop();checkTelemetryPairs();
+        if(n==1000){pose_t reverse=state.target;reverse.angle[1]=reverse.angle[2]=-20;assert(slave_pose(&state,&reverse,mockTime));}
+        if(n==2000){pose_t positive=state.target;positive.angle[1]=positive.angle[2]=20;assert(slave_pose(&state,&positive,mockTime));}
+    }
+    pose_t stopTest=state.target;stopTest.angle[0]=-30;
+    assert(slave_pose(&state,&stopTest,mockTime));
     mockOnWrite=injectStop;
     while(mockOnWrite){mockTime++;keepalive();loop();}
     writes=mockWrites;mockTime++;loop();

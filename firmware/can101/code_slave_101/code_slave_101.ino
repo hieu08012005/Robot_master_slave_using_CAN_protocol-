@@ -93,6 +93,23 @@ void stopRobot(uint8_t why){
     state.heartbeat_seen=false; // A STOP received while already locked also revokes readiness.
     assembly_reset(&assembly);
 }
+void sendAngles(uint32_t now){
+    if(telemetryPhase==0){
+        int16_t pose[8];
+        for(uint8_t i=0;i<8;i++)pose[i]=(int16_t)(outputPosition[i]+(outputPosition[i]<0?-0.5f:0.5f));
+        // CH1/CH2 are written on separate loop passes. Wait for a coherent
+        // shoulder pair instead of publishing a transient J2!=J1 snapshot.
+        if(pose[1]!=pose[2]){telemetryAt=now;return;}
+        memcpy(telemetryPose,pose,sizeof(telemetryPose));
+    }
+    uint8_t d[8]={};d[0]=telemetrySequence;d[1]=telemetryPhase;
+    uint8_t start=telemetryPhase*4;
+    for(uint8_t i=0;i<4;i++)d[2+i]=(uint8_t)(int8_t)telemetryPose[start+i];
+    d[6]=(uint8_t)state.token;d[7]=(uint8_t)(state.token>>8);
+    if(canbus.send(telemetryPhase?CAN_ANGLES_B:CAN_ANGLES_A,d,8)){
+        telemetryAt=now;telemetryPhase^=1;if(!telemetryPhase)telemetrySequence++;
+    }
+}
 void setup(){
     MCUSR=0;wdt_disable();
     digitalWrite(PWM_OE,HIGH);pinMode(PWM_OE,OUTPUT);
@@ -162,16 +179,7 @@ void loop(){
             (uint8_t)state.armed,state.reason,lastMoveSequence,errors,(uint8_t)pwmOK};
         if(canbus.send(CAN_STATUS,d,8))statusAt=now;
     }else if(canOK && (uint32_t)(now-telemetryAt)>=20){
-        uint8_t d[8]={};d[0]=telemetrySequence;d[1]=telemetryPhase;
-        if(telemetryPhase==0){
-            for(uint8_t i=0;i<8;i++)telemetryPose[i]=(int16_t)(outputPosition[i]+(outputPosition[i]<0?-0.5f:0.5f));
-        }
-        uint8_t start=telemetryPhase*4;
-        for(uint8_t i=0;i<4;i++)d[2+i]=(uint8_t)(int8_t)telemetryPose[start+i];
-        d[6]=(uint8_t)state.token;d[7]=(uint8_t)(state.token>>8);
-        if(canbus.send(telemetryPhase?CAN_ANGLES_B:CAN_ANGLES_A,d,8)){
-            telemetryAt=now;telemetryPhase^=1;if(!telemetryPhase)telemetrySequence++;
-        }
+        sendAngles(now);
     }
     // Emit a compact first-lock snapshot only when it fits the UART TX buffer.
     if(lockLogPending && Serial.availableForWrite()>=48){
