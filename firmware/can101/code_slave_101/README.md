@@ -1,5 +1,22 @@
 # Slave 101 — Uno nhận góc CAN, không cần nút ARM
 
+## Khóa reason4, EFLG00 và thứ tự RX — 28/11/2026
+
+Log người dùng `14:45:32/14:45:46 [LOCK] reason=4 ... CAN=0x00 PWM=1` cho thấy lỗi gói nhận/ghép CAN trong nhánh đang dùng, không có cờ EFLG ở snapshot khóa. `reason4` gộp cả lỗi bộ điều khiển CAN và lỗi ghép mảnh/CRC/nội dung MOVE; `CAN=00` không xác nhận gói MOVE hợp lệ. `SLAVE_SESSION_CHANGED` trên master là kết quả slave đã khóa và tăng token, không phải thông báo encoder ra khỏi giới hạn.
+
+Đã tái hiện lỗi đọc với **autowp-mcp2515 1.3.1 thật** liên kết mô hình SPI/thanh ghi: mảnh0 ở RXB0, mảnh1 ở RXB1, mảnh2 vào RXB0 sau khi mảnh0 được đọc. `readMessage(frame*)` ưu tiên RXB0, trả0,2,1; parser trả ORDER dù dữ liệu phát đúng và EFLG vẫn00. `can_io.h` mới ghi nhớ mảnh rollover RXB1 đang chờ, đọc nó trước RXB0 vừa được nạp lại, và kiểm tra rollover phát sinh trong lúc SPI đọc. Không sửa thư viện cài ngoài repo, không nới kiểm tra gói và không bỏ khóa. Test trước sửa thất bại, sau sửa cùng packet ghép thành công. Điều này chứng minh một lỗi phần mềm phù hợp với log, chưa chứng minh là nguyên nhân duy nhất trên robot thật.
+
+Nạp lại `E:\App_robot_6dof\firmware\can101\code_slave_101\code_slave_101.ino` và master `E:\App_robot_6dof\firmware\can101\code_master_uart_101\code_master_uart_101.ino`. Không cần build/nạp lại app. Nếu còn khóa, gửi hai dòng ngay tại lỗi:
+
+```text
+[LOCK] reason=4 token=52675 CAN=0x00 PWM=1
+[RX] fault=2 seq=7 got=2 need=1
+```
+
+Ví dụ chỉ minh họa. Mã fault:1 DLC sai,2 ORDER sai thứ tự,3 SIZE quá bộ đệm,4 SHORT thiếu CRC,5 CRC sai,6 POSE sai cú pháp/giới hạn/J2,7 PART mảnh chưa cuối thiếu byte,8 BUS cờ MCP2515. `seq` là số gói, `got/need` hữu ích nhất khi ORDER. Master UART mới chuyển snapshot này lên log app dưới dạng `[SLAVE RX] token=... fault=ORDER seq=... got=... need=... CAN=...`. Chỉ một snapshot chờ, không in từng frame, không chờ UART; snapshot được giữ qua STOP tới sau và gửi khi đủ chỗ. Frame chẩn đoán CAN tùy chọn `0x304`, DLC8 `[v,tokenLow,tokenHigh,fault,seq,got,need,EFLG]`, chỉ phục vụ log, không cho phép/chạy lại chuyển động. Các ID đang có không đổi.
+
+`[RUN]` là nhận lệnh hợp lệ và bật PWM; `reason2` là nhận STOP (từ người vận hành hoặc master khi xử lý lỗi). Các dòng init/SLAVE101/STOP INPUT xuất hiện lại giữa chừng nghĩa là phần setup Uno đã chạy lại. Bản mới thêm `[BOOT] token=... MCUSR=0x...`; cờ reset00 có thể do bootloader đã xóa, không dùng để loại trừ lỗi nguồn/reset/watchdog. Không thể xác định nguyên nhân reset từ đoạn log cũ. Watchdog500 ms, watchdog MCU1 s, giới hạn góc và STOP giữ nguyên.
+
 ## Phát quỹ đạo từ PC — 28/11/2026
 
 Uno mới quảng bá capabilities ID `0x303`, DLC4 `[version, tokenLow, tokenHigh, flags]` mỗi500 ms; bit0 báo hỗ trợ TRACK. ID `0x210` nhận các fragment cùng định dạng MOVE/CRC16/session, giới hạn góc và J2=J1 như trước, `stepDelay` bắt buộc40. Master UART/app mới chỉ sử dụng TRACK sau HOME và tới điểm đầu. Các ID cũ và thao tác khóa/heartbeat/watchdog500 ms giữ nguyên; capability không cho phép chạy, không thay heartbeat hay rearm.

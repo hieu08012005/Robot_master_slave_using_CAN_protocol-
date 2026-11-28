@@ -20,5 +20,6 @@ exe = build / 'can_io_tests.exe'
 subprocess.run([compiler, '-std=c++11', '-Wall', '-Wextra', '-Werror', '-pedantic',
                 '-I', str(tests / 'spi_mock'), '-I', str(master), '-I', str(args.library),
                 str(tests / 'test_can_io.cpp'), str(args.library / 'mcp2515.cpp'),
+                str(master / 'protocol.c'),
                 '-o', str(exe)], check=True)
 subprocess.run([str(exe)], check=True)

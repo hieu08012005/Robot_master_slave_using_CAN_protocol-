@@ -17,6 +17,7 @@ private:
     MCP2515 chip;
     InitStage initStage=INIT_NOT_STARTED;
     uint8_t initError=MCP2515::ERROR_OK;
+    bool rx1Pending=false;
     uint8_t read(uint8_t reg) {
         SPI.beginTransaction(SPISettings(1000000,MSBFIRST,SPI_MODE0));
         digitalWrite(cs,LOW);SPI.transfer(0x03);SPI.transfer(reg);
@@ -31,6 +32,7 @@ private:
 public:
     explicit RobotCAN(uint8_t pin):cs(pin),chip(pin,1000000,&SPI){}
     bool begin(){
+        rx1Pending=false;
         pinMode(cs,OUTPUT);digitalWrite(cs,HIGH);
         initStage=INIT_RESET;initError=chip.reset();
         if(initError!=MCP2515::ERROR_OK)return false;
@@ -55,7 +57,18 @@ public:
         d.errorFlags=read(0x2D);d.txErrors=read(0x1C);d.rxErrors=read(0x1D);
         return d;
     }
-    bool receive(can_frame &f){return chip.readMessage(&f)==MCP2515::ERROR_OK;}
+    bool receive(can_frame &f){
+        uint8_t status=chip.getStatus();
+        if(!(status&3)){rx1Pending=false;return false;}
+        // RXB1 can hold an older rollover frame while RXB0 refills.
+        // readMessage(frame*) always prioritizes RXB0 and can return0,2,1.
+        MCP2515::RXBn buffer=(rx1Pending && (status&2)) || !(status&1)
+            ?MCP2515::RXB1:MCP2515::RXB0;
+        bool ok=chip.readMessage(buffer,&f)==MCP2515::ERROR_OK;
+        // Also catch rollover during the SPI read, before RXB0 was released.
+        rx1Pending=ok && buffer==MCP2515::RXB0 && (chip.getStatus()&2);
+        return ok;
+    }
     bool send(uint16_t id,const uint8_t *d,uint8_t n,bool urgent=false){
         if(n>8)return false;
         uint8_t status=chip.getStatus();

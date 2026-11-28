@@ -21,6 +21,8 @@ uint8_t pendingPWM=0,nextPWM=0,lastCanErrors=0,lockLogReason=0,lockLogErrors=0;
 uint16_t lastPulse[8]={},lockLogToken=0;
 float outputPosition[8]={};
 bool lockLogPending=false;
+uint8_t rxFault=0,rxSequence=0,rxIndex=0,rxExpected=0,rxDiagnostic[8]={};
+bool rxLogPending=false,rxDiagnosticPending=false;
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
 const int16_t minimum[8]={3,60,40,40,9,5,8,8};
@@ -86,6 +88,11 @@ void cancelPendingPWM(){
 void saveLock(){
     cancelPendingPWM();
     lockLogReason=state.reason;lockLogToken=state.token;lockLogErrors=lastCanErrors;lockLogPending=true;
+    if(state.reason==LOCK_CAN){
+        rxDiagnostic[0]=PROTOCOL_VERSION;rxDiagnostic[1]=(uint8_t)state.token;rxDiagnostic[2]=(uint8_t)(state.token>>8);
+        rxDiagnostic[3]=rxFault;rxDiagnostic[4]=rxSequence;rxDiagnostic[5]=rxIndex;rxDiagnostic[6]=rxExpected;rxDiagnostic[7]=lastCanErrors;
+        rxLogPending=rxDiagnosticPending=true;
+    }
     EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();
 }
 void stopRobot(uint8_t why){
@@ -112,7 +119,7 @@ void sendAngles(uint32_t now){
     }
 }
 void setup(){
-    MCUSR=0;wdt_disable();
+    uint8_t resetFlags=MCUSR;MCUSR=0;wdt_disable();
     digitalWrite(PWM_OE,HIGH);pinMode(PWM_OE,OUTPUT);
 #if USE_PHYSICAL_STOP
     pinMode(STOP_PIN,INPUT_PULLUP);
@@ -120,6 +127,8 @@ void setup(){
     Serial.begin(115200);
     uint16_t token;EEPROM.get(0,token);token++;EEPROM.put(0,token);
     slave_init(&state,token);assembly_reset(&assembly);
+    Serial.print(F("[BOOT] token="));Serial.print(token);
+    Serial.print(F(" MCUSR=0x"));printHexByte(resetFlags);Serial.println(F(" (00=unknown/bootloader)"));
     Wire.begin();Wire.setClock(400000);Wire.setWireTimeout(3000,true);
     pwmOK=pwm.begin();
     // Adafruit_I2CDevice::begin() calls Wire.begin(), resetting AVR to100kHz.
@@ -143,7 +152,7 @@ void loop(){
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
     lastCanErrors=errors;
-    if(errors){stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
+    if(errors){rxFault=RX_FAULT_BUS;rxSequence=rxIndex=rxExpected=0;stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
     if(slave_watchdog(&state,now))saveLock();
     // Drain a bounded batch before stepping motors. STOP always latches.
     can_frame f;
@@ -154,7 +163,11 @@ void loop(){
             slave_heartbeat(&state,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],now);
         else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK){
             pose_t p;int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
-            if(result<0)stopRobot(LOCK_CAN);
+            if(result<0){
+                rxFault=assembly.error;rxSequence=f.can_dlc>=3?f.data[2]:0;
+                rxIndex=f.can_dlc>=4?(f.data[3]&0x7f):0;rxExpected=assembly.index;
+                stopRobot(LOCK_CAN);
+            }
             else if(result==1){
                 bool wasArmed=state.armed;
                 bool hardware=pwmOK && canOK && !errors && stopContactOK();
@@ -188,6 +201,7 @@ void loop(){
         uint8_t capability[4]={PROTOCOL_VERSION,(uint8_t)state.token,(uint8_t)(state.token>>8),1};
         if(canbus.send(CAN_CAPABILITIES,capability,4))capabilityAt=now;
     }
+    if(canOK && rxDiagnosticPending && canbus.send(CAN_RX_DIAGNOSTIC,rxDiagnostic,8))rxDiagnosticPending=false;
     // Emit a compact first-lock snapshot only when it fits the UART TX buffer.
     if(lockLogPending && Serial.availableForWrite()>=48){
         Serial.print(F("[LOCK] reason="));Serial.print(lockLogReason);
@@ -195,6 +209,11 @@ void loop(){
         Serial.print(F(" CAN=0x"));printHexByte(lockLogErrors);
         Serial.print(F(" PWM="));Serial.println(pwmOK?1:0);
         lockLogPending=false;
+    }else if(rxLogPending && Serial.availableForWrite()>=60){
+        Serial.print(F("[RX] fault="));Serial.print(rxDiagnostic[3]);
+        Serial.print(F(" seq="));Serial.print(rxDiagnostic[4]);
+        Serial.print(F(" got="));Serial.print(rxDiagnostic[5]);
+        Serial.print(F(" need="));Serial.println(rxDiagnostic[6]);rxLogPending=false;
     }
     wdt_reset();
 }

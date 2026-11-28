@@ -11,6 +11,7 @@ extern "C" {
 #define CAN_MOVE 0x200
 #define CAN_TRACK 0x210
 #define CAN_CAPABILITIES 0x303
+#define CAN_RX_DIAGNOSTIC 0x304
 #define CAN_STATUS 0x300
 #define CAN_ANGLES_A 0x301
 #define CAN_ANGLES_B 0x302
@@ -20,8 +21,10 @@ extern "C" {
 #define CONTROL_TIMEOUT_MS 500U
 #define ASSEMBLY_TIMEOUT_MS 150U
 typedef struct { int16_t angle[8]; uint8_t delay_ms; } pose_t;
+enum { RX_FAULT_NONE=0,RX_FAULT_DLC=1,RX_FAULT_ORDER=2,RX_FAULT_SIZE=3,
+       RX_FAULT_SHORT=4,RX_FAULT_CRC=5,RX_FAULT_POSE=6,RX_FAULT_PART=7,RX_FAULT_BUS=8 };
 typedef struct {
-    uint8_t data[WIRE_CAP], len, index, sequence, last_sequence;
+    uint8_t data[WIRE_CAP], len, index, sequence, last_sequence, error;
     bool active, seen;
     uint32_t started;
 } assembly_t;

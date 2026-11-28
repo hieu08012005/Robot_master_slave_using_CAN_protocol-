@@ -23,8 +23,9 @@ inline int digitalRead(int){return LOW;}
 template<class T> T constrain(T value,T low,T high){return value<low?low:value>high?high:value;}
 struct FakeSerial {
     std::string text;
+    int txFree=63;
     void begin(unsigned){}
-    int availableForWrite(){return 63;}
+    int availableForWrite(){return txFree;}
     template<class T> void print(T value){std::ostringstream s;s<<+value;text+=s.str();}
     void print(const char *value){text+=value;}
     void print(char value){text+=value;}

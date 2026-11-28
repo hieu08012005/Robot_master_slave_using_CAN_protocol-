@@ -48,7 +48,11 @@ static void protocol_tests(void){
     d[3]=1;memcpy(d+4,packet+4,4);assert(assembly_feed(&a,d,8,123,151,&out)!=1 && !a.active);
     assembly_reset(&a);d[3]=0;memcpy(d+4,packet,4);assembly_feed(&a,d,8,123,0,&out);
     d[3]=2;assert(assembly_feed(&a,d,8,123,3,&out)==-1); // reordered
-    assert(!a.active);assert(!pose_text(&p,text,4));
+    assert(!a.active && a.error==RX_FAULT_ORDER);assert(!pose_text(&p,text,4));
+    assert(assembly_feed(&a,d,4,123,4,&out)==-1 && a.error==RX_FAULT_DLC);
+    assembly_reset(&a);packet[len-1]^=1;
+    assert(transmit(&a,packet,len,123,1,0,&out,-1)==-1 && a.error==RX_FAULT_CRC);
+    packet[len-1]^=1;
 }
 static void safety_tests(void){
     slave_state_t s;slave_init(&s,10);pose_t p={{10,10,10,10,10,10,10,20},10};

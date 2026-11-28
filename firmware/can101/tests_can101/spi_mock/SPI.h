@@ -10,6 +10,8 @@ public:
     unsigned phase=0;
     bool absent=false,ignoreOSM=false,ignoreNormal=false;
     uint8_t absentValue=0xFF;
+    void (*afterRx0Clear)()=nullptr;
+    void (*duringRx0Read)()=nullptr;
     void begin(){}
     void beginTransaction(SPISettings){}
     void endTransaction(){}

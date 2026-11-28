@@ -45,7 +45,8 @@ size_t pose_packet(const pose_t *p,uint8_t *out) {
 bool seq_newer(uint8_t a,uint8_t b){uint8_t d=(uint8_t)(a-b);return d!=0 && d<128;}
 void assembly_reset(assembly_t *a){memset(a,0,sizeof(*a));}
 int assembly_feed(assembly_t *a,const uint8_t *d,uint8_t n,uint16_t token,uint32_t now,pose_t *out) {
-    if(n<5 || n>8){a->active=false;return -1;}
+    a->error=RX_FAULT_NONE;
+    if(n<5 || n>8){a->active=false;a->error=RX_FAULT_DLC;return -1;}
     if(((uint16_t)d[0]|((uint16_t)d[1]<<8))!=token)return 0;
     uint8_t idx=d[3]&0x7f;bool end=(d[3]&0x80)!=0;
     if(a->active && (uint32_t)(now-a->started)>ASSEMBLY_TIMEOUT_MS)a->active=false;
@@ -55,12 +56,16 @@ int assembly_feed(assembly_t *a,const uint8_t *d,uint8_t n,uint16_t token,uint32
         a->index=0;a->len=0;a->started=now;a->active=true;
     }
     if(!a->active || d[2]!=a->sequence)return 0;
-    if(idx!=a->index || (!end && n!=8) || a->len+n-4>WIRE_CAP){a->active=false;return -1;}
+    if(idx!=a->index){a->active=false;a->error=RX_FAULT_ORDER;return -1;}
+    if(!end && n!=8){a->active=false;a->error=RX_FAULT_PART;return -1;}
+    if(a->len+n-4>WIRE_CAP){a->active=false;a->error=RX_FAULT_SIZE;return -1;}
     memcpy(a->data+a->len,d+4,n-4);a->len+=n-4;a->index++;
     if(!end)return 0;
     a->active=false;
-    if(a->len<3)return -1;
+    if(a->len<3){a->error=RX_FAULT_SHORT;return -1;}
     size_t size=a->len-2;
     uint16_t expected=(uint16_t)a->data[size]|((uint16_t)a->data[size+1]<<8);
-    return text_crc(a->data,size)==expected && pose_parse(a->data,size,out)?1:-1;
+    if(text_crc(a->data,size)!=expected){a->error=RX_FAULT_CRC;return -1;}
+    if(!pose_parse(a->data,size,out)){a->error=RX_FAULT_POSE;return -1;}
+    return 1;
 }

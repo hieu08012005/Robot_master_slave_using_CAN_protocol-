@@ -1,5 +1,7 @@
 # App laptop → UART → ESP32-S3 → CAN → Uno
 
+**Bản sửa RX CAN 28/11/2026:** nạp sketch từ `E:\App_robot_6dof\firmware\can101\code_master_uart_101` và `E:\App_robot_6dof\firmware\can101\code_slave_101` để có bản mới nhất. Các đường dẫn xuất `E:\code_robot6_dof` bên dưới là bản bàn giao cũ, chưa tự đồng bộ lần sửa này. Sửa đọc RXB0/RXB1 có thể đảo mảnh; bổ sung `[SLAVE RX]` phân biệt ORDER/CRC/POSE/BUS khi khóa reason4. Không đổi EXE, watchdog, góc/HOME hay START/STOP. Xem [README slave](firmware/can101/code_slave_101/README.md).
+
 Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. Không cần cài Python, Internet hoặc Wi-Fi ESP32. Camera USB chỉ hiển thị trên laptop đang chạy app.
 
 **Sửa bám encoder chậm (26/11):** nạp lại **cả ESP32 `code_master_uart_101` và Uno `code_slave_101`**. Theo encoder dùng 1°/20 ms (mặc định Uno gốc), CAN pose mỗi 50 ms; HOME/test thủ công/test tự động giữ 1°/40 ms. App EXE không đổi. Nếu chỉ nạp master, Uno cũ vẫn ép 40 ms. Boot master mới in `[TIMING] encoderStep=20 ms CANpose=50 ms; HOME/test step=40 ms`. UART TX có bộ đệm; bỏ snapshot nếu thiếu chỗ, không chờ log trong vòng điều khiển. Kẹp vẫn chờ tay đạt đích rồi mới chạy.

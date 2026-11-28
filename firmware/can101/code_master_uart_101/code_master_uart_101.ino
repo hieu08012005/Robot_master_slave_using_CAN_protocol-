@@ -30,6 +30,11 @@ uint32_t rejectedFrames=0,rejectionLogAt=0;
 bool recordLogPending=false;
 char recordLogCause[48];
 uint32_t recordLogSamples=0,recordLogDrops=0;
+bool rxLogPending=false;
+uint8_t rxDiagnostic[8]={};
+uint16_t rxLogLastToken=0;
+uint32_t rxLogAt=0;
+bool rxLogSeen=false;
 bool sessionLogPending=false;
 uint16_t sessionLogOld=0,sessionLogNew=0;
 uint8_t sessionLogReason=0,sessionLogCAN=0,sessionLogPWM=0;
@@ -205,6 +210,11 @@ void loop(){
                         trip(why,true);
                     }
                 }
+            }else if(f.can_id==CAN_RX_DIAGNOSTIC && f.can_dlc==8 && f.data[0]==PROTOCOL_VERSION && f.data[3]<=RX_FAULT_BUS){
+                uint16_t token=(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8);
+                if(!rxLogSeen || token!=rxLogLastToken || now-rxLogAt>=1000U){
+                    memcpy(rxDiagnostic,f.data,8);rxLogPending=rxLogSeen=true;rxLogLastToken=token;rxLogAt=now;
+                }
             }else if(f.can_id==CAN_CAPABILITIES && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION){
                 trackToken=(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8);
                 slaveTrack=(f.data[3]&1)!=0;trackCapabilityAt=now;
@@ -269,6 +279,13 @@ void loop(){
     if(recordLogPending && Serial.availableForWrite()>=128){
         Serial.printf("[RECORD] Da dung: %s; mau=%lu, mat=%lu\n",recordLogCause,(unsigned long)recordLogSamples,(unsigned long)recordLogDrops);
         recordLogPending=false;
+    }
+    if(rxLogPending && Serial.availableForWrite()>=128){
+        const char *names[]={"NONE","DLC","ORDER","SIZE","SHORT","CRC","POSE","PART","BUS"};
+        Serial.printf("[SLAVE RX] token=%u fault=%s seq=%u got=%u need=%u CAN=0x%02X\n",
+            (unsigned)rxLogLastToken,names[rxDiagnostic[3]],(unsigned)rxDiagnostic[4],
+            (unsigned)rxDiagnostic[5],(unsigned)rxDiagnostic[6],(unsigned)rxDiagnostic[7]);
+        rxLogPending=false;
     }
     if(rejectedFrames && now-rejectionLogAt>=1000U && Serial.availableForWrite()>=128){
         Serial.printf("[UART] Bo %lu khung sai dinh dang/checksum\n",(unsigned long)rejectedFrames);

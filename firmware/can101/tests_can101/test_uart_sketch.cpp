@@ -122,6 +122,20 @@ int main(){
     for(const auto &line:Serial.lines)
         if(line.find("[SLAVE SESSION]")!=std::string::npos && line.find("reason=4")!=std::string::npos)sawSessionReason=true;
     assert(sawSessionReason);
+    can_frame diagnostic={};diagnostic.can_id=CAN_RX_DIAGNOSTIC;diagnostic.can_dlc=8;
+    diagnostic.data[0]=PROTOCOL_VERSION;diagnostic.data[1]=(uint8_t)slave.token;
+    diagnostic.data[2]=(uint8_t)(slave.token>>8);diagnostic.data[3]=RX_FAULT_ORDER;
+    diagnostic.data[4]=7;diagnostic.data[5]=2;diagnostic.data[6]=1;
+    Serial.txFree=0;canbus.rx.push_back(diagnostic);run(2,true);
+    assert(rxLogPending && !active());
+    Serial.txFree=2048;run(2,true);assert(!rxLogPending);
+    unsigned rxLogs=0;
+    for(const auto &line:Serial.lines)if(line.find("fault=ORDER seq=7 got=2 need=1")!=std::string::npos)rxLogs++;
+    assert(rxLogs==1);
+    canbus.rx.push_back(diagnostic);run(2,true);
+    unsigned afterRepeat=0;
+    for(const auto &line:Serial.lines)if(line.find("fault=ORDER seq=7 got=2 need=1")!=std::string::npos)afterRepeat++;
+    assert(afterRepeat==1); // Identical diagnostics do not flood the app.
     run(300,true);assert(!active());
     Serial.feed(cmd("START ENCODER",epoch));run(4200,true);
     assert(active() && !homing && slave.armed);

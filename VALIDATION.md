@@ -1,5 +1,12 @@
 # Kết quả kiểm chứng
 
+## 28/11/2026 — sửa thứ tự đọc hai bộ đệm MCP2515
+
+- Từ log người dùng: Uno khóa reason4/CAN00 lúc14:45:32 và14:45:46, master báo phiên slave đổi; init/setup xuất hiện lại lúc14:41:42 là một lần khởi động lại riêng, chưa xác định nguồn/reset/watchdog. Chưa đủ dữ liệu để khẳng định lỗi góc min/max hay nguyên nhân reset.
+- Liên kết **source autowp-mcp2515 1.3.1 cài thật + mô hình SPI/thanh ghi + protocol.c thật**: mảnh0 ởRXB0,1 ởRXB1; nạp2 vàoRXB0 sau khi đọc0. Reader cũ ưu tiênRXB0 trả0,2,1 và parser lỗiORDER, EFLG00. Regression mới fail trước sửa và pass sau sửa cùng packet. Wrapper lưu ưu tiên rolloverRXB1 và quan sát RX1 sau khi đọcRX0. Giữ CRC/session/sequence/giới hạn/STOP/watchdog, không bỏ khóa hoặc tự chạy lại sau lỗi.
+- `run_can_io_test.py`, `run_tests.py`, `run_pc_uart_tests.py`, `run_angle_master_tests.py` đạt. Thêm phân loại DLC/ORDER/SIZE/SHORT/CRC/POSE/PART/BUS và snapshot CAN0x304, master chỉ chuyển thành log text có bộ đệm/giới hạn lặp. Kiểm tra lỗiORDER vàCRC qua sketch slave thật, snapshot không bị STOP tới sau ghi đè, UART đầy giữ log và frame lặp không làm spam. Master encoder regression vẫn118/418 ms trong mô phỏng.
+- Compile Uno đạt **16552 byte flash /875 byte RAM tĩnh**, ESP32-S3 UART **296525 byte flash /19648 byte RAM tĩnh**. Không đổi app/giao diện/EXE; không upload hoặc kiểm chứng trên robot thật. Nạp lại cả hai sketch từ `E:\App_robot_6dof\firmware\can101` để thử; không tự đồng bộ bản xuất cũ ngoài workspace.
+
 ## 28/11/2026 — ghi và phát chương trình quỹ đạo
 
 - `build.ps1` hoàn tất exit0: **42/42 unittest**; source/frozen UART-CAN, network cũ, native WebGL + MOVE loopback; frozen local Master/Slave và bài chiếm cổng UDP trả exit1 đúng mong đợi. GUI quỹ đạo kiểm tra ghi giữ yên, kết thúc/lưu JSON nguyên tử, danh sách/tải/phát theo thời gian, xóa và STOP không tự phát lại. Có camera demo và mô hình slave offline. Không mở COM robot.

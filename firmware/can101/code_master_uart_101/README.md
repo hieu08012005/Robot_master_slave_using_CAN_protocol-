@@ -1,5 +1,11 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+## Chẩn đoán slave RX và sửa đọc CAN — 28/11/2026
+
+Nạp lại cả master và Uno từ repo này để có bản sửa RX rollover; xem [phân tích/log slave](../code_slave_101/README.md). Khi RXB1 còn mảnh cũ và RXB0 nhận thêm mảnh mới, wrapper cũ ưu tiên RXB0 có thể đảo thứ tự. Wrapper mới giữ ưu tiên cho mảnh RXB1 đang chờ. Đã tái hiện và kiểm tra với driver MCP2515 thật + mô hình SPI, chưa kiểm chứng trên robot thật.
+
+Uno mới gửi snapshot lỗi ID `0x304`, DLC8 `[v,tokenLow,tokenHigh,fault,seq,got,need,EFLG]`. Master log `[SLAVE RX] token=... fault=ORDER/CRC/POSE/... seq=... got=... need=... CAN=0xNN`. Đây chỉ là chẩn đoán, không gia hạn heartbeat hoặc tác động rearm/lease. Một snapshot chờ khi UART nghẽn, lọc frame lặp cùng token trong1 giây. Giữ log session hiện có. App đang dùng sẽ hiển thị dòng text này, không cần thay EXE.
+
 ## Quỹ đạo — 28/11/2026
 
 Dùng app mới và Uno mới; xem [hướng dẫn thao tác](../../../HUONG_DAN_QUY_DAO.md). Bổ sung `START RECORD_HOLD`, `START RECORD_FOLLOW`, `START PLAYBACK` trong cùng khung `@C boot epoch seq ...*XX`. HOLD giữ slave locked, phát STOP CAN như khi khóa và chỉ lấy mẫu encoder; không về HOME. FOLLOW về/giữ HOME trước khi ghi. PLAYBACK về HOME rồi tới điểm đầu bằng MOVE cũ; khi đã tới điểm đầu mới đặt `playbackReady=1` và phát TRACK. `TRACK J0 J1 J2 J3 J4 J5 J6 J7 40` có cùng kiểm tra giới hạn/J2 như MOVE, chỉ được nhận trong PLAYBACK. TRACK mới cần tới trong 500 ms sau HOME; HB vẫn riêng 100 ms, timeout 500 ms.

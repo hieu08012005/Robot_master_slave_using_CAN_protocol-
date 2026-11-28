@@ -53,12 +53,43 @@ static void checkTelemetryPairs(){
     }
     canbus.tx.clear();
 }
+static void fragmentDiagnostics(){
+    arm();canbus.tx.clear();Serial.txFree=0;
+    can_frame fragment={};fragment.can_id=CAN_MOVE;fragment.can_dlc=8;
+    fragment.data[0]=(uint8_t)state.token;fragment.data[1]=(uint8_t)(state.token>>8);
+    fragment.data[2]=7;fragment.data[3]=0;memcpy(fragment.data+4,"MOVE",4);
+    canbus.rx.push_back(fragment);fragment.data[3]=2;canbus.rx.push_back(fragment);
+    loop();
+    assert(!state.armed && lockLogPending && rxLogPending);
+    bool diagnostic=false;
+    for(const auto &frame:canbus.tx)if(frame.can_id==CAN_RX_DIAGNOSTIC){
+        diagnostic=true;assert(frame.data[3]==RX_FAULT_ORDER && frame.data[4]==7);
+        assert(frame.data[5]==2 && frame.data[6]==1 && frame.data[7]==0);
+    }
+    assert(diagnostic);
+    stopRobot(LOCK_STOP); // Later STOP must not overwrite the captured cause.
+    Serial.txFree=63;loop();loop();
+    assert(!rxLogPending && Serial.text.find("[RX] fault=2 seq=7 got=2 need=1")!=std::string::npos);
+    arm();canbus.tx.clear();
+    uint8_t packet[WIRE_CAP];size_t length=pose_packet(&state.target,packet);assert(length);
+    packet[length-1]^=1; // Same valid angles, incorrect CRC.
+    for(size_t offset=0;offset<length;offset+=4){
+        uint8_t count=(uint8_t)(length-offset>4?4:length-offset);
+        fragment={};fragment.can_id=CAN_MOVE;fragment.can_dlc=count+4;
+        fragment.data[0]=(uint8_t)state.token;fragment.data[1]=(uint8_t)(state.token>>8);
+        fragment.data[2]=8;fragment.data[3]=(uint8_t)((offset/4)|(offset+count==length?0x80:0));
+        memcpy(fragment.data+4,packet+offset,count);canbus.rx.push_back(fragment);
+    }
+    loop();assert(!state.armed && rxDiagnostic[3]==RX_FAULT_CRC);
+    canbus.tx.clear();
+}
 
 int main(){
     setup();
     assert(Wire.clock==400000); // PWM library begin deliberately resets it.
     assert(mockOE==HIGH && !state.armed && mockWrites==8);
     coherentTelemetry();
+    fragmentDiagnostics();
     unsigned writes=mockWrites;writeJoint(0);assert(mockWrites==writes);
     arm();
     for(unsigned n=0;n<12;n++){
