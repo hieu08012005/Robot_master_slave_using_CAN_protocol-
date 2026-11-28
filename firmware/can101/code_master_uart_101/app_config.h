@@ -21,7 +21,8 @@
 #define BOOT_HOME_HOLD_MS 3000U
 /* E1..E7 -> J0,J1/J2,J3,J4,J5,J6,J7. Dao chieu bang -1.
  * Gain = goc khop / goc encoder, mac dinh encoder gan truc khop. */
-#define ENCODER_DIRECTIONS {1, 1, 1, 1, 1, 1, 1}
+//                         J1  J2  J3  J4  J5  J6  Kẹp
+#define ENCODER_DIRECTIONS {-1, -1, 1, -1, -1, -1, 1}
 #define ENCODER_GAINS {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f}
 #if STEP_DELAY_MS < 5 || STEP_DELAY_MS > 40
 #error "Use stepDelay 5..40 ms"
