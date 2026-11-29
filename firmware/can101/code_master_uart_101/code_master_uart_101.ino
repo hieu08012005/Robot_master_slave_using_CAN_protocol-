@@ -51,6 +51,7 @@ bool trackAvailable(uint32_t now){return slaveTrack && trackToken==linkState.tok
 const char *sourceName(){
     switch(source){
     case PC_RECORD_HOLD:return "RECORD_HOLD";
+    case PC_SOURCE:return "SOURCE";
     case PC_RECORD_FOLLOW:return "RECORD_FOLLOW";
     case PC_PLAYBACK:return "PLAYBACK";
     case PC_MANUAL:return "MANUAL";
@@ -88,7 +89,7 @@ void sendState(uint32_t now){
     s+=",\"encoderDirections\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderDirections[i];}s+=']';
     s+=",\"encoderGains\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderGains[i];}s+=']';
     s+=",\"encoderZero\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoder.zero[i];}s+=']';
-    s+=",\"trajectoryVersion\":1,\"slaveTrack\":";s+=trackAvailable(now)?1:0;
+    s+=",\"encoderSourceV1\":1,\"trajectoryVersion\":1,\"slaveTrack\":";s+=trackAvailable(now)?1:0;
     s+=",\"recording\":";s+=recording()?1:0;
     s+=",\"recordDrops\":";s+=recordDrops;
     s+=",\"playbackReady\":";s+=playbackReady?1:0;
@@ -109,7 +110,8 @@ void command(const pc_command_t &c,uint32_t now){
     seqSeen=true;lastSeq=c.seq;ackSeq=c.seq;reply="REJECTED";
     if(c.op==PC_HB){if(active()){pcAt=now;reply="OK";}return;}
     if(c.op==PC_GRIP_SCALE){
-        if(!recording() && !(motionActive() && source==PC_PLAYBACK) && master_set_gripper_scale(&encoder,(float)c.gripper_scale_x100/100.0f))reply="OK";
+        // In SOURCE the PC knows whether samples are being recorded or followed live.
+        if((!recording() || source==PC_SOURCE) && !(motionActive() && source==PC_PLAYBACK) && master_set_gripper_scale(&encoder,(float)c.gripper_scale_x100/100.0f))reply="OK";
         return;
     }
     if(c.op==PC_MOVE){
@@ -119,6 +121,13 @@ void command(const pc_command_t &c,uint32_t now){
     if(c.op==PC_TRACK){
         if(motionActive() && source==PC_PLAYBACK){manualPose=c.pose;havePlaybackTarget=true;poseAt=now;reply="OK";}
         return;
+    }
+    if(c.op==PC_START && c.mode==PC_SOURCE && !active()){
+        if(!sensorsOK || encoder.count!=ZERO_SAMPLES || !healthy() || now-encoder.last_sample>100U)return;
+        if(encoder.mode==MASTER_FAULT && !master_rearm(&encoder,samples,now))return;
+        recordHold=true;source=PC_SOURCE;pcAt=now;recordSequence=recordDrops=0;
+        reply="OK";snprintf(firstCause,sizeof(firstCause),"NONE");
+        Serial.println("[SOURCE] Encoder UART online");return;
     }
     if(c.op!=PC_START || active() || !canOK || canError)return;
     if(c.mode==PC_ENCODER || c.mode==PC_RECORD_HOLD || c.mode==PC_RECORD_FOLLOW){
@@ -180,7 +189,7 @@ void loop(){
     uint32_t now=millis();readPC(now);
     if(active() && now-pcAt>500U)trip("PC_HEARTBEAT_TIMEOUT");
     if(motionActive() && (source==PC_MANUAL || source==PC_PLAYBACK) && !homing && now-poseAt>500U)trip("PC_TARGET_TIMEOUT");
-    if(canOK){
+    if(canOK && !(recordHold && source==PC_SOURCE)){
         canError=canbus.errors();if(canError){trip("CAN_ERROR");canbus.clearOverflow();}
         can_frame f;
         for(unsigned k=0;k<12 && canbus.receive(f);k++){
@@ -230,7 +239,7 @@ void loop(){
     }
     if(sensorsOK && now-bootAt>=3000U && now-sampleAt>=20U){
         sampleAt=now;as5600_read_all(&bus,samples);master_sample(&encoder,samples,millis());
-        if(active() && (source==PC_ENCODER || source==PC_RECORD_HOLD || source==PC_RECORD_FOLLOW) && encoder.mode==MASTER_FAULT){
+        if(active() && (source==PC_SOURCE || source==PC_ENCODER || source==PC_RECORD_HOLD || source==PC_RECORD_FOLLOW) && encoder.mode==MASTER_FAULT){
             char cause[48]="ENCODER_TIMEOUT";
             for(unsigned i=0;i<7;i++)if(samples[i].result!=AS5600_OK){snprintf(cause,sizeof(cause),"E%u_%s",i+1,as5600_result_text(samples[i].result));break;}
             trip(cause);
@@ -239,7 +248,7 @@ void loop(){
     }
     now=millis();
     if(motionActive() && !linkState.slave_armed && now-startAt>1000U)trip("SLAVE_START_TIMEOUT");
-    if(recordHold && (!linkState.has_status || now-linkState.status_at>500U))trip("SLAVE_STATUS_TIMEOUT");
+    if(recordHold && source!=PC_SOURCE && (!linkState.has_status || now-linkState.status_at>500U))trip("SLAVE_STATUS_TIMEOUT");
     if(active() && homing && linkState.mode==TEST_RUNNING){
         bool atHome=hasAngles && now-anglesAt<300U;
         for(unsigned i=0;i<8;i++)if(angles[i]!=0)atHome=false;
@@ -264,7 +273,7 @@ void loop(){
     test_frame_t frame;bool wasActive=motionActive();bool have=test_master_next(&linkState,now,&frame);
     if(wasActive && !motionActive()){trip(linkState.reason==TEST_STATUS_TIMEOUT?"SLAVE_STATUS_TIMEOUT":"CAN_PACKET_TIMEOUT",true);have=false;}
     if(linkState.abort_motion){if(canOK)canbus.abortMotion();linkState.abort_motion=false;}
-    if(canOK && have){
+    if(canOK && have && !(recordHold && source==PC_SOURCE)){
         uint16_t frameID=frame.id;
         if(frame.kind==TEST_SEND_FRAGMENT && source==PC_PLAYBACK && playbackReady)frameID=CAN_TRACK;
         if(canbus.send(frameID,frame.data,frame.length,frame.kind==TEST_SEND_STOP))test_master_sent(&linkState,&frame,millis());

@@ -2074,7 +2074,7 @@ def can_pose(values):
         raise ValueError("Cần 7 góc độc lập")
     result = []
     for x, (lo, hi) in zip(values, CAN_LIMITS):
-        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or int(x) != x or not lo <= x <= hi:
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not lo <= x <= hi or int(x) != x:
             raise ValueError("Góc CAN ngoài giới hạn hoặc không phải số nguyên")
         result.append(int(x))
     return tuple(result)
@@ -2120,7 +2120,7 @@ def can_decode(line):
     for key in ("boot", "epoch", "t", "ack"):
         if type(d.get(key)) is not int or not 0 <= d[key] <= 0xffffffff:
             raise ValueError("Sai mã phiên/thứ tự")
-    if d.get("state") not in ("LOCKED", "STARTING", "RUNNING", "RECORDING") or d.get("source") not in CAN_MODES:
+    if d.get("state") not in ("LOCKED", "STARTING", "RUNNING", "RECORDING") or d.get("source") not in (*CAN_MODES, "SOURCE"):
         raise ValueError("Sai trạng thái robot")
     for key in ("can", "slave", "pwm", "armed", "home", "anglesFresh"):
         if type(d.get(key)) is not int or d[key] not in (0, 1):
@@ -2329,7 +2329,9 @@ class CanSession:
             d = self.data
             if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease:
                 return False
-            if d["state"] != "LOCKED" or not d["can"] or d["err"] or not d["slave"] or not d["pwm"] or d["armed"]:
+            offline_hold = mode == "RECORD_HOLD" and d.get("netSource") and not d["armed"]
+            if d["state"] != "LOCKED" or (not offline_hold and
+                    (not d.get("permitted", True) or not d["can"] or d["err"] or not d["slave"] or not d["pwm"] or d["armed"])):
                 return False
             if mode == "ENCODER" and (d["zero"] != 50 or any(d["valid"])):
                 return False
@@ -2612,6 +2614,491 @@ class CanSerialThread(IoThread):
             self.connection.emit(False)
 
 
+NET_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
+NET_PORT = 15060
+
+
+def open_internet_uart(port):
+    uart=serial.Serial(port=None, baudrate=BAUDRATE, timeout=0, write_timeout=.08)
+    uart.dtr=False
+    uart.rts=False
+    uart.port=port
+    uart.open()
+    return uart
+
+
+class UnoLogThread(IoThread):
+    """Optional second COM at the robot; read-only and independent of control."""
+    def __init__(self, port):
+        super().__init__()
+        self.port=port
+
+    def run(self):
+        try:
+            with open_internet_uart(self.port) as uart:
+                buffer=bytearray()
+                while not self.stop_event.wait(.02):
+                    buffer.extend(uart.read(min(1024,uart.in_waiting)))
+                    while b"\n" in buffer:
+                        line,_,buffer=buffer.partition(b"\n")
+                        self.message.emit("Uno B • "+line[:160].decode("ascii","replace").strip())
+                    if len(buffer)>512:buffer.clear()
+        except (OSError,ValueError) as exc:
+            self.message.emit("COM log Uno B • "+str(exc))
+
+
+def net_uint(value, maximum=0xffffffff):
+    if type(value) is not int or not 0 <= value <= maximum:
+        raise ValueError("Trường số Internet sai")
+    return value
+
+
+def net_id(value):
+    return isinstance(value, str) and len(value) == 32 and all(c in "0123456789abcdef" for c in value)
+
+
+def newer32(value, previous):
+    return previous is None or 0 < ((value-previous) & 0xffffffff) < 0x80000000
+
+
+def gateway_status(values):
+    """Validate the same compact G1 snapshot on both USB and UDP."""
+    if not isinstance(values, list) or len(values) != 25:
+        raise ValueError("Sai số trường G1")
+    limits = (0xffffffff,)*3 + (2, 1, 1, 65535, 1, 255, 1, 1, 1, 255, 1, 1, 255, 5)
+    for v, upper in zip(values, limits):
+        net_uint(v, upper)
+    q = values[17:]
+    if q[1] != q[2] or type(q[2]) is not int:
+        raise ValueError("Sai vai G1")
+    can_pose([q[i] for i in (0, 1, 3, 4, 5, 6, 7)])
+    return values
+
+
+class InternetRobotThread(IoThread):
+    """One nonblocking UDP/serial owner per laptop. All timeouts use monotonic time."""
+    connection = pyqtSignal(bool)
+    net_status = pyqtSignal(str)
+
+    def __init__(self, role, port, bind, peer, udp_port, session, uart_factory=None):
+        super().__init__()
+        self.master = role == "master"
+        self.port, self.bind, self.peer = port, (bind, udp_port), (peer, udp_port)
+        self.session, self.factory = session, uart_factory
+        self.permit_request = threading.Event()
+        self.halt_request = threading.Event()
+        self.nonce = uuid.uuid4().hex
+        self.sid = None if self.master else uuid.uuid4().hex
+        self.partner = None
+        self.permit = False
+        self.seq = self.uart_seq = 0
+        self.net_seq = self.src_seq = self.record_base = None
+        self.challenges = {}
+        self.echo = None
+        self.g = self.src = self.sample = None
+        self.g_at = self.src_at = self.sample_at = self.peer_at = float("-inf")
+        self.last_status = self.last_hb = self.last_pose = self.last_hello = self.last_gui = -10.
+        self.pending_at = self.last_target = self.last_net_hb = 0.
+        self.op = None
+        self.remote_started = False
+        self.start_sent = False
+        self.was_running = False
+        self.last_reason = "IDLE"
+        self.buffer = bytearray()
+        self.local_epoch = 1
+        self.target = (0,)*7
+        self.pending_board_pose = None
+        self.source_epoch = None
+        self.last_sample_sent = None
+        self.file_target_received = False
+        self.diagnostic = None
+        self.remote_cause = ""
+        self.drop_count = 0
+        self.pose_counter=0
+        self.received_counter=self.received_sample=None
+        self.last_diag = None
+        self.bad_frames = 0
+        self.last_error = 0.
+        self.metrics_at = 0.
+        self.hello_times = {}
+        self.rtt = None
+        self.video_state=SharedState("Master" if self.master else "Slave")
+        self.stop_sid=None
+        self.last_stop=self.last_start=-10.
+
+    def stop(self):
+        self.halt_request.set()
+        super().stop()
+
+    def packet(self, kind, **fields):
+        self.seq = (self.seq+1) & 0xffffffff
+        msg = dict(p="R6NET", v=1, type=kind, sid=self.sid, nonce=self.nonce if self.master else self.partner,
+                   seq=self.seq, **fields)
+        self.sock.sendto(json.dumps(msg, separators=(",", ":")).encode("ascii"), self.peer)
+        return self.seq
+
+    def write(self, data):
+        if self.uart.write(data) != len(data):
+            raise IOError("UART ghi thiếu khung")
+
+    def board(self, command):
+        if self.master:
+            boot, epoch = self.src["boot"], self.src["epoch"]
+        else:
+            boot, epoch = self.g[:2]
+        self.uart_seq = (self.uart_seq+1) & 0xffffffff
+        self.write(can_frame(f"C {boot} {epoch} {self.uart_seq} {command}"))
+
+    def lock_robot(self, reason, notify=True):
+        # Rotate the local grant even for STOP while still waiting for START.
+        if self.master:
+            if notify and self.sid and self.op != "RECORD_HOLD":
+                self.packet("STOP")
+                self.stop_sid=self.sid
+            if self.src and self.op in ("ENCODER", *RECORD_MODES):
+                self.write(b"!\n")
+        else:
+            if self.g:
+                self.write(b"!\n")
+            self.permit_request.clear()
+            self.permit = False
+            self.sid = uuid.uuid4().hex
+            self.challenges.clear()
+            self.net_seq = None
+        self.op = None
+        self.start_sent = self.was_running = self.remote_started = False
+        self.file_target_received = False
+        self.sample = self.src_seq = self.record_base = None
+        self.target = (0,)*7
+        self.last_sample_sent = None
+        self.local_epoch = (self.local_epoch+1) & 0xffffffff
+        self.pending_board_pose = None
+        self.last_reason = reason
+        self.session.cancel()
+        self.message.emit("Dừng phiên • " + reason)
+
+    def serial_line(self, line, now):
+        if self.master and line.startswith(b"@{"):
+            d = can_decode(line)
+            if d.get("encoderSourceV1") != 1:
+                raise ValueError("Cần nạp ESP hỗ trợ SOURCE")
+            if self.src and (d["boot"], d["epoch"]) == (self.src["boot"], self.src["epoch"]):
+                if not newer32(d["t"], self.src["t"]):
+                    return
+            elif self.src and self.op:
+                self.lock_robot("ESP đổi phiên • " + d["why"])
+            self.src, self.src_at = d, now
+        elif self.master and line.startswith(b"@R "):
+            (boot, ep, seq, tick), q = record_decode(line)
+            if not self.op or not self.src or (boot, ep) != (self.src["boot"], self.src["epoch"]):
+                return
+            if not newer32(seq, self.src_seq):
+                return
+            self.sample, self.src_seq, self.sample_at = q, seq, now
+            if self.op == "RECORD_HOLD" or (self.op == "RECORD_FOLLOW" and self.remote_started and self.g and self.g[3]==2 and not self.g[4]):
+                if self.record_base is None:
+                    self.record_base = 0 if self.op=="RECORD_HOLD" else seq
+                self.session.accept_record_sample(((1, self.local_epoch, (seq-self.record_base)&0xffffffff, tick), q), now)
+        elif not self.master and line.startswith(b"@G1 "):
+            values = gateway_status(list(map(int, can_payload(line).split()[1:])))
+            if self.g and values[:2] == self.g[:2] and not newer32(values[2], self.g[2]):
+                return
+            changed = self.g and (values[:2] != self.g[:2] or values[6] != self.g[6])
+            self.g, self.g_at = values, now
+            if (self.op or self.permit) and (changed or values[8] or not values[9] or not values[10]):
+                self.lock_robot(f"Cầu/CAN đổi trạng thái • token={values[6]} reason={values[15]}")
+            elif self.op and values[3]:
+                self.was_running = True
+            elif self.was_running:
+                self.lock_robot("Cầu đã khóa")
+        elif not self.master and line.startswith(b"@D1 "):
+            fields = list(map(int, can_payload(line).split()[1:]))
+            if len(fields) == 6:
+                self.diagnostic = "CAN RX token=%d fault=%d seq=%d got=%d need=%d EFLG=0x%02X" % tuple(fields)
+                self.message.emit(self.diagnostic)
+        elif line.startswith(b"["):
+            self.message.emit(line[:150].decode("ascii", "replace"))
+
+    def receive_packet(self, data, now):
+        if len(data)>1200:
+            return
+        m=json.loads(data)
+        if not isinstance(m,dict) or m.get("p")!="R6NET" or m.get("v")!=1 or not net_id(m.get("nonce")):
+            return
+        kind, seq = m.get("type"), net_uint(m.get("seq"))
+        if not self.master and kind=="HELLO":
+            if self.partner != m["nonce"]:
+                if self.partner:
+                    self.lock_robot("Peer mới")
+                self.partner=m["nonce"]
+            elif not newer32(seq,self.last_ping):
+                return
+            self.peer_at=now
+            self.last_ping=seq
+            return
+        if not net_id(m.get("sid")) or m["nonce"]!=(self.nonce if self.master else self.partner):
+            return
+        if self.master and kind=="STATUS":
+            g=gateway_status(m["g"]) if m.get("g") is not None else None
+            ping=net_uint(m["ping"])
+            if now-self.hello_times.get(ping,-10)>WATCHDOG:
+                return
+            if m.get("video")==getattr(self,"peer_video_id",None) and not newer32(seq,self.net_seq):
+                return
+            if self.sid!=m["sid"]:
+                if self.op and self.op!="RECORD_HOLD":
+                    self.lock_robot(str(m.get("why","Slave đổi phiên"))[:100],False)
+                self.sid=m["sid"]
+                self.stop_sid=None
+                self.net_seq=None
+            if not newer32(seq,self.net_seq):
+                return
+            self.net_seq=seq
+            self.echo=seq
+            self.peer_at=now
+            self.rtt=now-self.hello_times[ping]
+            self.permit=m.get("allow") is True and self.stop_sid is None
+            self.remote_cause=str(m.get("why",""))[:100]
+            self.peer_video_id=m.get("video") if net_id(m.get("video")) else None
+            self.drop_count=net_uint(m.get("drops",0))
+            self.g,self.g_at=g,now
+            if m.get("diag") and m["diag"]!=self.last_diag:
+                self.last_diag=str(m["diag"])[:150]; self.message.emit(self.last_diag)
+            if self.start_sent and self.op and m.get("op")==self.op and g and g[3]:
+                self.remote_started=True
+            return
+        if self.master or self.sid!=m["sid"]:
+            return
+        if kind=="STOP":
+            self.lock_robot("Master STOP")
+            return
+        if not newer32(seq,self.net_seq) or now-self.challenges.get(net_uint(m.get("echo")),-10)>=WATCHDOG:
+            return
+        if kind=="START":
+            mode=m.get("mode")
+            if self.op or not self.permit or mode not in NET_MODES or mode=="RECORD_HOLD" or not self.gateway_ready(now):
+                return
+            if mode=="PLAYBACK" and not self.g[13]:
+                return
+            self.board("START "+mode)
+            self.op=mode
+            self.received_counter=self.received_sample=None
+            self.drop_count=0
+            self.pending_at=self.last_net_hb=self.last_target=now
+        elif kind=="HB" and self.op:
+            self.last_net_hb=now
+            self.board("HB")
+        elif kind=="POSE" and self.op and self.op!="AUTO" and m.get("mode")==self.op:
+            if not isinstance(m.get("q"),list) or any(type(angle) is not int for angle in m["q"]):
+                raise ValueError("POSE cần bảy số nguyên")
+            q=can_pose(m["q"])
+            counter=net_uint(m.get("n"))
+            if not newer32(counter,self.received_counter):return
+            if self.op in ("ENCODER","RECORD_FOLLOW"):
+                sample=net_uint(m.get("sample"))
+                if not newer32(sample,self.received_sample):return
+                self.received_sample=sample
+            if self.received_counter is not None:
+                self.drop_count=min(0xffffffff,self.drop_count+((counter-self.received_counter-1)&0xffffffff))
+            self.received_counter=counter
+            track=self.op=="PLAYBACK"
+            delay=20 if self.op in ("ENCODER","RECORD_FOLLOW") else 40
+            self.pending_board_pose=encode_move(q,delay).decode().strip().replace("MOVE","TRACK" if track else "MOVE",1)
+            self.target=q
+            self.last_target=now
+        else:
+            return
+        self.net_seq=seq
+
+    def gateway_ready(self, now):
+        g=self.g
+        return g and now-self.g_at<0.3 and g[3]==0 and g[7] and not g[8] and g[9] and g[10] and not g[11]
+
+    def slave_tick(self, now):
+        if self.permit_request.is_set():
+            self.permit_request.clear()
+            if self.gateway_ready(now) and self.partner and now-self.peer_at<WATCHDOG and not self.op:
+                self.sid=uuid.uuid4().hex
+                self.challenges.clear()
+                self.permit=True
+                self.message.emit("Đã cấp quyền cho Master")
+        if (self.permit or self.op) and (now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG):
+            self.lock_robot("Mất peer hoặc UART cầu")
+        if self.op and (now-self.last_net_hb>=WATCHDOG or
+                        (self.op!="AUTO" and now-self.last_target>=WATCHDOG) or
+                        (not self.was_running and now-self.pending_at>1)):
+            self.lock_robot("Hết hạn điều khiển Internet")
+        if self.op and self.pending_board_pose is not None:
+            self.board(self.pending_board_pose)
+            self.pending_board_pose=None
+        if self.partner and now-self.last_status>=0.1:
+            self.last_status=now
+            seq=self.packet("STATUS", g=self.g if now-self.g_at<0.3 else None, allow=self.permit,
+                            op=self.op, ping=self.last_ping, why=self.last_reason, diag=self.diagnostic,
+                            drops=self.drop_count, video=self.nonce)
+            self.challenges={k:v for k,v in self.challenges.items() if now-v<WATCHDOG}
+            self.challenges[seq]=now
+
+    def master_tick(self, now):
+        if now-self.last_hello>=0.1:
+            self.last_hello=now
+            self.hello_times={k:v for k,v in self.hello_times.items() if now-v<WATCHDOG}
+            self.hello_times[self.packet("HELLO")]=now
+        if self.stop_sid and now-self.last_stop>=.1:
+            self.packet("STOP");self.last_stop=now
+        encoder_op=self.op in ("ENCODER", *RECORD_MODES)
+        if self.op and self.op!="RECORD_HOLD" and (now-self.peer_at>=WATCHDOG or not self.g):
+            self.lock_robot("Mất phản hồi Slave")
+        elif self.op and (now-self.src_at>=WATCHDOG or (encoder_op and
+                (any(self.src["valid"]) or (now-self.pending_at>.35 and now-self.sample_at>.2)))):
+            self.lock_robot("Mất dữ liệu ESP/encoder")
+        if self.op and self.op!="RECORD_HOLD" and not self.remote_started and now-self.pending_at>1:
+            self.lock_robot("Slave chưa xác nhận START")
+        generation,commands=self.session.commands(now)
+        for frame in commands:
+            with self.session.lock:
+                if generation!=self.session.generation:
+                    break
+            if frame.startswith(b"!"):
+                self.lock_robot("STOP")
+                break
+            words=can_payload(frame).decode().split()[4:]
+            if words[0]=="GRIP_SCALE" and self.src:
+                self.board(" ".join(words))
+            elif words[0]=="START":
+                self.op=words[1]
+                self.pending_at=now
+                self.sample_at=-10
+                self.last_reason="NONE"
+                if self.op in ("ENCODER", *RECORD_MODES):
+                    self.board("START SOURCE")
+            elif words[0] in ("MOVE","TRACK"):
+                self.target=can_pose([int(words[i]) for i in (1,2,4,5,6,7,8)])
+                self.file_target_received=True
+        if not self.op:
+            return
+        if now-self.last_hb>=.1:
+            self.last_hb=now
+            if self.op in ("ENCODER", *RECORD_MODES):
+                self.board("HB")
+            if self.start_sent:
+                self.packet("HB",echo=self.echo)
+        if self.op=="RECORD_HOLD":
+            return
+        if self.op in ("ENCODER","RECORD_FOLLOW"):
+            if self.sample is None:
+                return
+            self.target=self.sample
+        if not self.remote_started and now-self.last_start>=.15:
+            self.packet("START",echo=self.echo,mode=self.op)
+            self.last_start=now
+            self.start_sent=True
+        if self.op=="PLAYBACK" and not self.file_target_received:
+            return
+        if self.op!="AUTO" and now-self.last_pose>=(.04 if self.op=="PLAYBACK" else .05):
+            if self.op in ("ENCODER","RECORD_FOLLOW") and self.last_sample_sent==self.src_seq:
+                return
+            self.last_sample_sent=self.src_seq
+            self.pose_counter=(self.pose_counter+1)&0xffffffff
+            self.packet("POSE",echo=self.echo,mode=self.op,q=self.target,n=self.pose_counter,
+                        sample=self.src_seq if self.op in ("ENCODER","RECORD_FOLLOW") else None)
+            self.last_pose=now
+
+    def display(self, now):
+        with self.video_state.lock:
+            self.video_state.network_running=True
+            self.video_state.peer_seen=self.peer_at
+            video_id=getattr(self,"peer_video_id",None) if self.master else self.nonce
+            self.video_state.peer_session=bytes.fromhex(video_id) if video_id else None
+        g=self.g if now-self.g_at<WATCHDOG else None
+        source=self.src if self.master and now-self.src_at<WATCHDOG else None
+        d=dict(v=1,kind="state",boot=1,epoch=self.local_epoch,t=int(now*1000)&0xffffffff,
+               ack=0,reply="OK",why=self.last_reason,source=self.op or "ENCODER",state="LOCKED",
+               can=0,err=0,slave=0,pwm=0,armed=0,slaveReason=0,home=0,anglesFresh=0,
+               zero=0,valid=[1]*7,raw=[0]*7,angles=[0]*8,target=list(self.target[:2]+self.target[1:]),
+               slaveTrack=0,playbackReady=0,trajectoryVersion=1,recording=0,recordDrops=0,
+               permitted=bool(self.permit and source and source["state"]=="LOCKED"),
+               netSource=bool(source and source["state"]=="LOCKED"))
+        if source:
+            for key in ("zero","valid","raw","gripperScale","encoderZero","encoderGains","encoderDirections"):
+                if key in source:d[key]=source[key]
+        if g:
+            d.update(can=g[7],err=g[8],slave=g[9],pwm=g[10],armed=g[11],slaveReason=g[12],
+                     home=g[4],anglesFresh=g[14],angles=g[17:],slaveTrack=g[13],playbackReady=g[5])
+            d["state"]=("LOCKED","STARTING","RUNNING")[g[3]]
+        if self.op=="RECORD_HOLD":
+            d.update(state="RECORDING",recording=1)
+        elif self.op and not self.remote_started and self.master:
+            d["state"]="STARTING"
+        self.session.update(d,now)
+        if now-self.metrics_at>=.25:
+            self.metrics_at=now
+            peer="online" if now-self.peer_at<WATCHDOG else "offline"
+            uart="OK" if (source if self.master else g) else "chờ đúng board"
+            rtt=f" • phản hồi {self.rtt*1000:.0f} ms" if self.master and self.rtt is not None else ""
+            age=f"{(now-self.peer_at)*1000:.0f} ms" if peer=="online" else "—"
+            self.net_status.emit(f"UART {uart} • Peer {peer} ({age}) • Quyền {'đã cấp' if self.permit else 'chưa cấp'}{rtt} • mất pose {self.drop_count}")
+
+    def run(self):
+        self.sock=self.uart=None
+        try:
+            self.sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+            self.sock.bind(self.bind);self.sock.setblocking(False)
+            self.uart=self.factory() if self.factory else open_internet_uart(self.port)
+            self.session.connect(True);self.connection.emit(True)
+            previous=time.monotonic()
+            while not self.stop_event.is_set():
+                now=time.monotonic()
+                if self.halt_request.is_set() or ((self.op or self.permit) and now-previous>=WATCHDOG):
+                    self.halt_request.clear();self.lock_robot("STOP tại chỗ / vòng điều khiển hết hạn")
+                previous=now
+                if not self.master and (self.permit or self.op):
+                    if now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG:
+                        self.lock_robot("Mất peer hoặc UART cầu")
+                    elif self.op and (now-self.last_net_hb>=WATCHDOG or
+                                      (self.op!="AUTO" and now-self.last_target>=WATCHDOG)):
+                        self.lock_robot("Hết hạn lệnh trước gói mới")
+                if self.uart.in_waiting>4096:
+                    raise IOError("UART tồn dữ liệu quá hạn")
+                self.buffer.extend(self.uart.read(min(self.uart.in_waiting,4096)))
+                while b"\n" in self.buffer:
+                    line,_,self.buffer=self.buffer.partition(b"\n")
+                    try:self.serial_line(bytes(line).rstrip(b"\r"),now)
+                    except (ValueError,TypeError,KeyError) as exc:
+                        self.bad_frames+=1
+                        if self.op and line.startswith(b"@R "):self.lock_robot("Mẫu encoder lỗi")
+                        self.frame_error(now,exc)
+                if len(self.buffer)>1600:raise IOError("Dòng UART quá dài")
+                for _ in range(24):
+                    try:data,endpoint=self.sock.recvfrom(1201)
+                    except (BlockingIOError,ConnectionResetError):break
+                    if endpoint==self.peer:
+                        try:self.receive_packet(data,now)
+                        except (ValueError,TypeError,KeyError,RecursionError) as exc:
+                            self.bad_frames+=1;self.frame_error(now,exc)
+                if self.master:self.master_tick(now)
+                else:self.slave_tick(now)
+                if now-self.last_gui>=.05:
+                    self.last_gui=now;self.display(now)
+                self.stop_event.wait(.003)
+        except Exception as exc:
+            self.message.emit("Lỗi kết nối Internet/UART • "+str(exc))
+            LOG.exception("Internet robot worker")
+        finally:
+            with self.video_state.lock:self.video_state.network_running=False
+            try:
+                if self.uart and self.sock:self.lock_robot("Đóng kết nối")
+            except OSError:pass
+            if self.uart:self.uart.close()
+            if self.sock:self.sock.close()
+            self.session.connect(False);self.connection.emit(False)
+
+    def frame_error(self,now,exc):
+        if now-self.last_error>=1:
+            self.message.emit(f"Bỏ {self.bad_frames} khung sai • {exc}")
+            self.last_error=now;self.bad_frames=0
+
+
 class LocalCameraThread(IoThread):
     def __init__(self, camera_id, frames):
         super().__init__()
@@ -2750,6 +3237,7 @@ class CanWindow(QMainWindow):
         self.exit_code = 0
         self.smoke_test = smoke_test
         self.session = CanSession()
+        self.uno_log_worker=None
         self.frames = FrameMailbox()
         self.serial_worker = self.scan_worker = self.asset_worker = self.camera_worker = None
         self.web_view = None
@@ -2795,6 +3283,22 @@ class CanWindow(QMainWindow):
         self.com = QComboBox(); self.com.setMinimumWidth(230)
         self.scan_button = QPushButton("Quét COM"); self.scan_button.clicked.connect(self.scan_ports)
         self.connect_button = QPushButton("Kết nối"); self.connect_button.clicked.connect(self.toggle_serial)
+        self.net_role=QComboBox()
+        for label,role in (("Cục bộ","local"),("Internet – Master","master"),("Internet – Slave","slave")):
+            self.net_role.addItem(label,role)
+        row.addWidget(self.net_role)
+        self.net_panel=QWidget(); netrow=QHBoxLayout(self.net_panel);netrow.setContentsMargins(0,0,0,0)
+        self.net_bind=QLineEdit();self.net_bind.setPlaceholderText("IP Tailscale máy này")
+        self.net_peer=QLineEdit();self.net_peer.setPlaceholderText("IP Tailscale máy kia")
+        self.net_port=QSpinBox();self.net_port.setRange(1024,65534);self.net_port.setValue(NET_PORT)
+        self.net_arm=QPushButton("Cho phép chạy tại Slave")
+        self.log_com=QComboBox();self.log_com.addItem("Log Uno B (tùy chọn)",None)
+        self.net_arm.clicked.connect(self.permit_internet)
+        self.net_note=QLabel()
+        for w in (self.net_bind,self.net_peer,self.net_port,self.log_com,self.net_arm,self.net_note):netrow.addWidget(w)
+        layout.addWidget(self.net_panel)
+        self.net_role.currentIndexChanged.connect(self.role_changed)
+        self.role_changed()
         self.connection_label = QLabel("115200 / 8N1 • chưa kết nối")
         for w in (self.com, self.scan_button, self.connect_button, self.connection_label): row.addWidget(w)
         row.addStretch()
@@ -2996,6 +3500,10 @@ class CanWindow(QMainWindow):
 
     def set_ports(self, ports):
         old = self.com.currentData(); self.com.clear()
+        log_port=self.log_com.currentData()
+        self.log_com.clear();self.log_com.addItem("Log Uno B (tùy chọn)",None)
+        for device,description in ports:self.log_com.addItem("Log "+device,device)
+        self.log_com.setCurrentIndex(max(0,self.log_com.findData(log_port)))
         for device, description in ports: self.com.addItem(f"{device} — {description}", device)
         idx = self.com.findData(old)
         if idx >= 0: self.com.setCurrentIndex(idx)
@@ -3014,9 +3522,33 @@ class CanWindow(QMainWindow):
         factory = None
         if self.smoke_test:
             self.demo = CanDemoUart(); factory = lambda: self.demo
-        self.serial_worker = CanSerialThread(port, self.session, factory)
-        self.serial_worker.message.connect(self.log); self.serial_worker.received.connect(self.log)
-        self.serial_worker.transmitted.connect(self.on_tx)
+        role=self.net_role.currentData()
+        if role=="local":
+            self.serial_worker = CanSerialThread(port, self.session, factory)
+            self.serial_worker.received.connect(self.log)
+            self.serial_worker.transmitted.connect(self.on_tx)
+        else:
+            try:
+                bind,peer=(ipaddress.IPv4Address(field.text().strip()) for field in (self.net_bind,self.net_peer))
+                tailnet=ipaddress.IPv4Network("100.64.0.0/10")
+                if bind==peer or any(ip not in tailnet and not ip.is_loopback for ip in (bind,peer)):
+                    raise ValueError
+            except ValueError:
+                self.log("Cần hai IPv4 Tailscale khác nhau (hoặc loopback để test)")
+                return
+            self.serial_worker=InternetRobotThread(role,port,str(bind),str(peer),self.net_port.value(),self.session)
+            self.serial_worker.net_status.connect(self.net_note.setText)
+            if role=="slave" and self.log_com.currentData():
+                if self.log_com.currentData()==port or self.uno_log_worker:
+                    self.serial_worker=None
+                    self.log("Chọn COM log Uno B khác COM cầu A và đợi cổng cũ đóng")
+                    return
+                self.uno_log_worker=UnoLogThread(self.log_com.currentData())
+                self.uno_log_worker.message.connect(self.log)
+                self.uno_log_worker.finished.connect(self.log_worker_done)
+                self.uno_log_worker.start()
+        for widget in (self.net_role,self.net_bind,self.net_peer,self.net_port,self.log_com):widget.setEnabled(False)
+        self.serial_worker.message.connect(self.log)
         self.serial_worker.connection.connect(self.connection_changed)
         self.serial_worker.finished.connect(self.serial_done)
         self.com.setEnabled(False); self.scan_button.setEnabled(False); self.connect_button.setEnabled(False)
@@ -3026,16 +3558,34 @@ class CanWindow(QMainWindow):
         if b" HB*" not in command and b" MOVE " not in command and b" TRACK " not in command:
             self.log("TX " + command.decode("ascii").strip())
 
+    def role_changed(self):
+        role=self.net_role.currentData()
+        self.net_panel.setVisible(role!="local")
+        self.net_arm.setVisible(role=="slave")
+        self.log_com.setVisible(role=="slave")
+        self.net_note.setText("COM của cầu Uno A" if role=="slave" else "COM của ESP32-S3")
+
+    def permit_internet(self):
+        if isinstance(self.serial_worker,InternetRobotThread) and not self.serial_worker.master:
+            self.serial_worker.permit_request.set()
+
+    def log_worker_done(self):
+        worker,self.uno_log_worker=self.uno_log_worker,None
+        if worker and not self.closing:worker.deleteLater()
+
     def connection_changed(self, online):
         self.connect_button.setText("Ngắt kết nối" if online else "Kết nối")
         self.connect_button.setEnabled(not self.closing and online)
         if not online:
             self.debounce.stop(); self.requested_scale = None
+            if self.uno_log_worker:self.uno_log_worker.stop()
+            if isinstance(self.serial_worker,InternetRobotThread) and self.camera_worker:self.camera_worker.stop()
 
     def serial_done(self):
         w, self.serial_worker = self.serial_worker, None
         if w and not self.closing: w.deleteLater()
         if not self.closing:
+            for widget in (self.net_role,self.net_bind,self.net_peer,self.net_port,self.log_com):widget.setEnabled(True)
             self.com.setEnabled(True); self.scan_button.setEnabled(True); self.connect_button.setEnabled(True)
 
     def start_robot(self):
@@ -3048,6 +3598,8 @@ class CanWindow(QMainWindow):
 
     def stop_robot(self):
         self.debounce.stop(); self.requested_scale = None
+        if isinstance(self.serial_worker,InternetRobotThread):
+            self.serial_worker.halt_request.set()
         self.session.stop(); self.log("Đã yêu cầu STOP; chờ trạng thái LOCKED từ master")
 
     def apply_gripper_scale(self):
@@ -3076,7 +3628,17 @@ class CanWindow(QMainWindow):
     def toggle_camera(self):
         if self.camera_worker:
             self.camera_worker.stop(); self.camera_button.setEnabled(False); return
-        self.camera_worker = LocalCameraThread(self.camera_id.value(), self.frames)
+        net=self.serial_worker
+        if isinstance(net,InternetRobotThread):
+            video_port=net.peer[1]+1
+            if net.master:
+                self.camera_worker=VideoReceiveThread(net.video_state,self.frames,net.peer[0],video_port,net.bind[0])
+            elif net.partner:
+                self.camera_worker=CameraThread(net.video_state,self.frames,net.peer[0],video_port,
+                    bytes.fromhex(net.nonce),self.camera_id.value(),65,12,640,net.bind[0])
+            else:
+                self.log("Chờ kết nối Master trước khi bật video từ xa");return
+        else:self.camera_worker = LocalCameraThread(self.camera_id.value(), self.frames)
         self.camera_worker.message.connect(self.log); self.camera_worker.finished.connect(self.camera_done)
         self.camera_id.setEnabled(False); self.camera_button.setText("Tắt camera"); self.camera_worker.start()
 
@@ -3131,7 +3693,14 @@ class CanWindow(QMainWindow):
         self.connection_label.setText("● UART101 đang cập nhật" if fresh else "● Chưa có dữ liệu mới / mất kết nối")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
-        self.start_button.setEnabled(bool(ready)); self.stop_button.setEnabled(self.session.online)
+        slave_role=self.net_role.currentData()=="slave"
+        self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not slave_role)); self.stop_button.setEnabled(self.session.online)
+        if slave_role:
+            self.record_button.setEnabled(False);self.play_button.setEnabled(False)
+        elif self.net_role.currentData()=="master" and fresh:
+            self.play_button.setEnabled(self.play_button.isEnabled() and bool(d.get("permitted")))
+            self.record_button.setEnabled(self.record_button.isEnabled() and bool(d.get("netSource")) and
+                                          (not self.record_follow.isChecked() or bool(d.get("permitted"))))
         self.mode.setEnabled(not lease and (not fresh or d["state"] == "LOCKED"))
         self.pose_box.setEnabled(bool(fresh and lease and not waiting and d["source"] == "MANUAL" and not d["home"]))
         if fresh:
@@ -3167,7 +3736,7 @@ class CanWindow(QMainWindow):
         event.ignore()
         if self.closing: return
         self.stop_robot(); self.closing = True; self.setEnabled(False); self.tick.stop(); self.debounce.stop()
-        self.workers_to_close = [w for w in (self.serial_worker, self.scan_worker, self.camera_worker, self.asset_worker, self.library_worker) if w]
+        self.workers_to_close = [w for w in (self.serial_worker, self.scan_worker, self.camera_worker, self.asset_worker, self.library_worker,self.uno_log_worker) if w]
         for w in self.workers_to_close: w.stop()
         if self.web_view: self.web_view.stop()
         self.shutdown = QTimer(self); self.shutdown.setInterval(30); self.shutdown.timeout.connect(self.finish_close); self.shutdown.start()
@@ -3278,6 +3847,13 @@ def setup_can_smoke(window):
         elif phase == 8 and window.library_worker is None and window.programs.count() == 0:
             stop_index = max(i for i, command in enumerate(window.demo.writes) if command.startswith(b"!"))
             ok = not any(b"START" in command or b"TRACK" in command for command in window.demo.writes[stop_index+1:])
+            # Verify the role-specific controls are also present in the packaged GUI.
+            window.net_role.setCurrentIndex(1)
+            ok = ok and window.net_panel.isVisible() and not window.net_arm.isVisible()
+            window.net_role.setCurrentIndex(2)
+            ok = ok and window.net_arm.isVisible() and window.log_com.isVisible()
+            window.net_role.setCurrentIndex(0)
+            ok = ok and not window.net_panel.isVisible()
             window.exit_code = 0 if ok else 1
             LOG.info("SMOKE_TEST CAN %s: WebGL/UART/STOP, record hold, atomic PC save/list/load, timed playback, delete, no replay", "PASS" if ok else "FAIL")
             timer.stop(); window.close()

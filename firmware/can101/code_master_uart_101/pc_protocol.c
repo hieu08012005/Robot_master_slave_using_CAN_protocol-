@@ -28,6 +28,7 @@ bool pc_parse(const char *line,pc_command_t *out){
     if(!strncmp(p,"START ",6)){
         out->op=PC_START;p+=6;
         if(!strcmp(p,"ENCODER"))out->mode=PC_ENCODER;
+        else if(!strcmp(p,"SOURCE"))out->mode=PC_SOURCE;
         else if(!strcmp(p,"MANUAL"))out->mode=PC_MANUAL;
         else if(!strcmp(p,"AUTO"))out->mode=PC_AUTO;
         else if(!strcmp(p,"RECORD_HOLD"))out->mode=PC_RECORD_HOLD;

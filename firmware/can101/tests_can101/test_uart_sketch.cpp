@@ -183,5 +183,12 @@ int main(){
     injectSensorError=false;run(300,true);assert(!active());
     Serial.feed(cmd("START AUTO",epoch));run(200,true);assert(active());
     statusEnabled=false;run(700,true);assert(!active() && !strcmp(firstCause,"SLAVE_STATUS_TIMEOUT"));
+    // SOURCE can run on a remote encoder board with no CAN controller.
+    canOK=false;unsigned beforeSource=motionFrames;
+    Serial.feed(cmd("START SOURCE",epoch));run(250,true);
+    assert(active() && source==PC_SOURCE && recordSequence>=10 && motionFrames==beforeSource);
+    Serial.feed(cmd("GRIP_SCALE 2.00",epoch));run(20,true);
+    assert(encoder.gripper_scale==2);
+    run(600,false);assert(!active() && !strcmp(firstCause,"PC_HEARTBEAT_TIMEOUT"));
     std::cout<<"PASS: actual UART .ino boot lock, explicit START/HOME, real slave CAN, STOP/epoch replay, PC heartbeat, encoder first cause, CAN status timeout\n";
 }

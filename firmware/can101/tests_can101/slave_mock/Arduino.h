@@ -23,6 +23,10 @@ inline int digitalRead(int){return LOW;}
 template<class T> T constrain(T value,T low,T high){return value<low?low:value>high?high:value;}
 struct FakeSerial {
     std::string text;
+    std::deque<char> rx;
+    int available(){return (int)rx.size();}
+    int read(){char c=rx.front();rx.pop_front();return c;}
+    size_t write(const uint8_t *p,size_t n){text.append((const char*)p,n);return n;}
     int txFree=63;
     void begin(unsigned){}
     int availableForWrite(){return txFree;}

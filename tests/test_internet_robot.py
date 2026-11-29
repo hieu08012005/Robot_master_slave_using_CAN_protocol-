@@ -1,0 +1,173 @@
+"""Two real UDP endpoints, fake USB boards. No hardware or tailnet required."""
+import json
+import socket
+import time
+import unittest
+from unittest.mock import Mock
+
+import main as r
+from tests.test_can_uart import state
+
+
+class Board:
+    def __init__(self, gateway):
+        self.gateway=gateway
+        self.buf=bytearray()
+        self.last=self.count=self.seq=0
+        self.op=None
+        self.ep=1
+        self.writes=[]
+        self.q=[0]*8
+        self.online=True
+        self.scale=1
+        self.ready=False
+
+    @property
+    def in_waiting(self):
+        now=time.monotonic()
+        if self.online and now-self.last>=.02:
+            self.last=now
+            self.count+=20
+            if self.gateway:
+                values=[11,self.ep,self.count,2 if self.op else 0,0,int(self.ready),22,1,0,1,1,
+                        int(bool(self.op)),0,1,1,0,r.NET_MODES.index(self.op or "MANUAL")]+self.q
+                self.buf.extend(r.can_frame("G1 "+" ".join(map(str,values))))
+            else:
+                d=state(t=self.count,epoch=self.ep,encoderSourceV1=1,gripperScale=self.scale,
+                        state="RECORDING" if self.op else "LOCKED",source="SOURCE" if self.op else "ENCODER")
+                self.buf.extend(r.can_frame(json.dumps(d)))
+                if self.op:
+                    self.buf.extend(r.can_frame(f"R 123 {self.ep} {self.seq} {self.count} 5 -4 3 -2 1 0 9"))
+                    self.seq+=1
+        return len(self.buf)
+
+    def read(self,n):
+        data=bytes(self.buf[:n]);del self.buf[:n]
+        return data
+
+    def write(self,data):
+        self.writes.append(data)
+        if data.startswith(b"!"):
+            self.ep+=1;self.op=None;self.ready=False
+        else:
+            parts=r.can_payload(data).decode().split()
+            if int(parts[2])!=self.ep:return len(data)
+            if parts[4]=="START":self.op=parts[5];self.seq=0
+            if parts[4] in ("MOVE","TRACK"):
+                self.q=list(map(int,parts[5:13]));self.ready=parts[4]=="TRACK"
+            if parts[4]=="GRIP_SCALE":self.scale=float(parts[5])
+        return len(data)
+
+    def close(self):pass
+
+
+class InternetTests(unittest.TestCase):
+    def until(self,fn):
+        end=time.monotonic()+3
+        while not fn():
+            if time.monotonic()>=end:
+                self.fail(f"Timeout: master={self.m.last_reason}/{self.m.op}, slave={self.s.last_reason}/{self.s.op}")
+            time.sleep(.01)
+
+    def setUp(self):
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        self.esp,self.gateway=Board(False),Board(True)
+        self.app=r.CanSession()
+        self.s=r.InternetRobotThread("slave","B","127.0.0.2","127.0.0.1",port,r.CanSession(),lambda:self.gateway)
+        self.m=r.InternetRobotThread("master","A","127.0.0.1","127.0.0.2",port,self.app,lambda:self.esp)
+        self.s.start();self.m.start()
+        self.addCleanup(self.shutdown)
+        self.until(lambda:self.m.src and self.m.g and self.s.partner)
+
+    def shutdown(self):
+        self.m.stop();self.s.stop()
+        self.assertTrue(self.m.wait(2000));self.assertTrue(self.s.wait(2000))
+
+    def grant(self):
+        self.s.permit_request.set()
+        self.until(lambda:self.app.data and self.app.data["permitted"])
+
+    def test_record_follow_and_link_loss(self):
+        self.assertFalse(self.app.start("ENCODER"))
+        self.assertEqual(self.gateway.writes,[])
+        self.grant()
+        self.assertTrue(self.app.start_recording(True))
+        self.until(lambda:self.app.trajectory_snapshot()[1]>=4)
+        self.until(lambda:self.gateway.q==[5,-4,-4,3,-2,1,0,9])
+        # Lose only Master -> Slave data. The slave watchdog is independent.
+        self.m.packet=Mock(return_value=0)
+        self.until(lambda:not self.gateway.op and not self.s.permit)
+        self.assertIn(b"!\n",self.gateway.writes)
+        self.until(lambda:not self.app.lease)
+
+    def test_record_without_peer(self):
+        self.s.stop()
+        self.assertTrue(self.s.wait(2000))
+        self.until(lambda:self.app.data and not self.app.data["slave"])
+        self.assertTrue(self.app.start_recording(False))
+        self.until(lambda:self.app.trajectory_snapshot()[1]>=5)
+        self.assertFalse(any(b"START " in w for w in self.gateway.writes))
+        self.assertTrue(self.app.finish_recording())
+
+    def test_hold_without_grant_and_playback(self):
+        self.assertTrue(self.app.start_recording(False))
+        self.until(lambda:self.app.trajectory_snapshot()[1]>=5)
+        self.assertTrue(self.app.finish_recording())
+        doc=r.trajectory_validate(self.app.recording_document("Internet"))
+        self.assertFalse(any(b"START " in w for w in self.gateway.writes))
+        self.app.discard_recording(True)
+        self.until(lambda:not self.m.op and self.m.src["state"]=="LOCKED")
+        self.grant()
+        self.assertTrue(self.app.play_trajectory(doc))
+        self.until(lambda:any(b" TRACK " in w for w in self.gateway.writes))
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+
+    def test_manual_stop_revokes_old_session(self):
+        self.grant();self.assertTrue(self.app.start("MANUAL"))
+        self.until(lambda:self.gateway.op=="MANUAL" and self.m.remote_started)
+        self.assertTrue(self.app.set_pose([1]*7))
+        self.until(lambda:self.gateway.q==[1]*8)
+        sid=self.s.sid
+        self.s.halt_request.set()
+        self.until(lambda:not self.app.lease and not self.gateway.op)
+        self.assertNotEqual(self.s.sid,sid)
+        self.assertFalse(self.app.start("MANUAL"))
+
+    def test_auto_stops_when_gateway_status_disappears(self):
+        self.grant()
+        self.assertTrue(self.app.start("AUTO"))
+        self.until(lambda:self.gateway.op=="AUTO" and self.m.remote_started)
+        self.assertFalse(any(b" MOVE " in w for w in self.gateway.writes))
+        self.gateway.online=False
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+        self.assertFalse(self.s.permit)
+
+
+class DatagramTests(unittest.TestCase):
+    def test_pending_pose_is_latest_and_stop_invalidates_replays(self):
+        worker=r.InternetRobotThread("slave","test","127.0.0.2","127.0.0.1",15060,r.CanSession())
+        worker.partner="a"*32
+        worker.uart=Board(True)
+        worker.op="MANUAL"
+        worker.permit=True
+        worker.challenges={9:10.0}
+        fields=dict(p="R6NET",v=1,type="POSE",nonce=worker.partner,sid=worker.sid,
+                    echo=9,mode="MANUAL")
+        def deliver(seq,angle,now,**override):
+            packet=dict(fields,seq=seq,n=seq,q=[angle]*7)
+            packet.update(override)
+            worker.receive_packet(json.dumps(packet).encode(),now)
+        deliver(10,1,10.1)
+        deliver(11,2,10.2)
+        deliver(10,1,10.25)
+        deliver(12,3,10.51)  # expired challenge
+        self.assertEqual(worker.target,(2,)*7)
+        self.assertEqual(worker.uart.writes,[])
+        self.assertIn("MOVE 2 2 2 2 2 2 2 2",worker.pending_board_pose)
+        deliver(3,0,10.52,type="STOP")  # STOP takes precedence over sequence
+        self.assertIsNone(worker.pending_board_pose)
+        self.assertFalse(worker.permit)
+        deliver(13,4,10.53)
+        self.assertFalse(worker.op)
+        self.assertIsNone(worker.pending_board_pose)
