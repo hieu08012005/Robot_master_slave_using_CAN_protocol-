@@ -1,0 +1,172 @@
+# Robot 6DOF qua Internet bằng hai laptop và Tailscale
+
+**Đề xuất kỹ thuật ngày 29/11/2026.** Mốc đối chiếu là commit `8dfac6e`. Người vận hành đã thử các chức năng cục bộ và báo chạy tốt. Các mục từ 2 đến 9 mô tả bản nâng cấp dự kiến. Tên nút, lệnh mới, cổng mạng và ví dụ gói tin trong các mục đó là hợp đồng đề xuất để triển khai và kiểm thử.
+
+## 1. Hệ thống đang dùng
+
+| Thành phần | Đã làm | Phần có thể dùng tiếp |
+|---|---|---|
+| Tay master và ESP32-S3 | Đọc 6 khớp và 1 kẹp mỗi 20 ms. Chờ sau boot 3 giây, lấy 50 mẫu yên làm zero. Áp chiều encoder, gain và scale kẹp, chặn góc theo cơ khí | Dùng chính 7 góc lệnh này làm nguồn dữ liệu Internet. Theo sketch hiện tại, E1…E7 dùng SDA 20/21/47/48/45/0/35, SCL chung 19 |
+| App laptop hiện tại | USB–UART 115200, 8N1. Theo dõi encoder, CAN, PWM, phiên và nguyên nhân khóa. Có START/STOP, HOME, điều khiển encoder, thủ công, tự động, mô hình 3D và camera USB | Dùng lại màn hình điều khiển, mô hình và luồng serial. Scale kẹp áp dụng tại ESP; các máy còn lại nhận góc đã scale |
+| Quỹ đạo | Ghi giữ yên hoặc ghi có chạy theo, lưu JSON trên PC, liệt kê, xóa, phát lại. Giới hạn 30.000 mẫu/khoảng 10 phút. Khi phát, robot về HOME, đến điểm đầu rồi mới chạy đồng hồ | Giữ thư viện tại laptop Master để dùng lại file cũ. Kẹp được ghi cùng 6 khớp |
+| CAN và Uno robot | ESP hiện là bên phát lệnh CAN. Uno nhận lệnh qua MCP2515, điều khiển 8 kênh PCA9685. MOVE dùng S-curve và SPEED_SCALE; TRACK phát quỹ đạo gồm cả kẹp | Đặt Arduino mới ngay cạnh robot để đảm nhận vai trò phát CAN. Uno robot tiếp tục hiểu giao thức hiện có |
+| Dừng và chẩn đoán | Heartbeat 100 ms, watchdog điều khiển 500 ms, token phiên slave, số thứ tự, CRC16, STOP ưu tiên. Có log ORDER/CRC/POSE/BUS và bản sửa thứ tự đọc RXB0/RXB1 | Chuyển chẩn đoán về cả hai app. Góc feedback hiện là góc lệnh PWM đã xuất; độ lệch cơ khí thực cần cảm biến riêng |
+| Mạng hai laptop cũ | Chế độ `--network-control` đã có UDP, heartbeat, kiểm tra phiên, đo RTT, video và thao tác cho phép chạy lại. Bộ dữ liệu cũ có 6 góc | Dùng lại kỹ thuật mạng và QThread. Phiên bản Internet mới phải mang đủ 7 góc, kẹp, chế độ TRACK và trạng thái CAN. Màn hình `--uart-move` có giao thức riêng |
+
+Cơ sở đối chiếu trong repo gồm [app và các giao thức](main.py), [cấu hình encoder đang dùng](firmware/can101/code_master_uart_101/app_config.h), [giao thức CAN](firmware/can101/code_slave_101/protocol.h), [giới hạn thật của Uno](firmware/can101/code_slave_101/protocol.c) và [hướng dẫn quỹ đạo](HUONG_DAN_QUY_DAO.md).
+
+## 2. Sơ đồ và vai trò hai Arduino
+
+Giả định thiết kế là **hai Arduino tổng cộng ở phía slave**. Board A là **Uno R3 mới làm cầu USB–CAN**. Board B là **Uno hiện tại đã gắn trên robot**. Laptop Slave mở COM của A để điều khiển. Nếu cắm USB của cả A và B vào laptop, COM của B chỉ dùng xem log hoặc nạp firmware khi đã dừng. Mở Serial Monitor có thể làm Uno reset, vì vậy nên mở trước khi cho chạy. Chọn cổng bằng vai trò board báo về sau kết nối, tránh phụ thuộc số COM.
+
+```text
+TẠI TAY MASTER                                      TẠI ROBOT SLAVE
+7 AS5600 → ESP32-S3 ⇄ USB-UART ⇄ App Master          App Slave ⇄ USB-UART ⇄ Uno A
+                                   ╰──── UDP qua Tailscale ────╯             ⇅ SPI
+                                                                        MCP2515 A
+                                                                             ⇅ CANH/L
+                                                                        MCP2515 B
+                                                                             ⇅ SPI
+                                                              Uno B → PCA9685 → servo
+                                                              Uno B → status/góc PWM/lỗi
+                                                                    ↳ trả ngược về hai app
+```
+
+Hai laptop chạy cùng một EXE. Màn hình đầu có **Cục bộ**, **Internet – Master** và **Internet – Slave**. Mỗi lần chỉ một nguồn được quyền điều khiển robot. Trong chế độ Internet, phần cứng CAN của ESP ở xa có thể tháo khỏi bus; Uno A là bên duy nhất phát lệnh trên bus robot. Khi chuyển về cách dùng cũ, dừng và khóa trước khi đổi nguồn CAN.
+
+## 3. Đấu dây tại bàn robot
+
+Chuẩn bị một Uno R3 loại ATmega328P 5 V, cáp USB có dữ liệu và một module MCP2515 có **transceiver CAN**, đúng loại 5 V và thạch anh 8 MHz như module B. Có thể dùng lại module trước đây ở đầu ESP nếu kiểm tra đúng phiên bản và điện áp. Với board khác Uno R3 hoặc module 3,3 V, cần đối chiếu pinout và nguồn trước khi đấu.
+
+| Từ | Đến | Mục đích |
+|---|---|---|
+| USB laptop Slave | USB Uno A | Cấp nguồn logic cho Uno A và mở cổng USB–UART. Chừa D0/RX và D1/TX cho UART phần cứng |
+| Uno A 5V, GND | VCC, GND của MCP2515 A loại 5 V | Nguồn logic và mốc tín hiệu |
+| Uno A D10 | CS hoặc SS của MCP2515 A | Chọn chip SPI |
+| Uno A D11/MOSI | SI hoặc MOSI | Dữ liệu từ Uno sang MCP2515 |
+| Uno A D12/MISO | SO hoặc MISO | Dữ liệu từ MCP2515 về Uno |
+| Uno A D13/SCK | SCK | Clock SPI |
+| INT của MCP2515 A | Để trống | Firmware dự kiến đọc bằng polling như bản hiện tại |
+| CANH, CANL, GND của module A | CANH, CANL, GND tương ứng của module B | Nối hai đầu CAN bằng cặp dây xoắn H/L và dây mass tham chiếu cho cấu hình hai module hiện tại |
+| Uno B và MCP2515 B | Giữ SPI D10–D13 như bộ đã chạy | Uno B vẫn là slave nhận CAN |
+| Uno B A4/SDA, A5/SCL, D5 | PCA9685 SDA, SCL, OE tương ứng | Giữ bộ dây điều khiển PWM và nguồn servo hiện tại |
+
+Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**. Kiểm tra jumper/điện trở có sẵn trước khi gắn thêm. Với bus hai đầu đã ngắt nguồn, hai điện trở song song cho kết quả xấp xỉ 60 Ω giữa H và L. Đặt cả hai controller ở **125 kbit/s, MCP 8 MHz**. Giữ nguồn công suất servo riêng theo bộ đã hoạt động. Khi A và B đều cắm USB, nối mass tham chiếu theo sơ đồ, tránh nối chung hai đường +5 V từ hai cổng USB. Đối chiếu [pinout chính thức Uno R3](https://docs.arduino.cc/static/c57a658e0f7afad334f6f73e82dfd83d/A000066-full-pinout.pdf) và [dây robot đang dùng](firmware/can101/code_slave_101/README.md).
+
+## 4. Phần mềm dự kiến trên mỗi thiết bị
+
+| Thiết bị | Trách nhiệm trong chế độ Internet |
+|---|---|
+| ESP32-S3 | Thêm chế độ nguồn encoder qua UART, nhận diện bằng capability mới. Người dùng có thể xem log, zero, scale, lỗi từ trường; sau lệnh bắt đầu lấy mẫu, xuất 7 góc đã hiệu chuẩn, số mẫu và thời gian. Firmware hiện kiểm tra slave CAN trước START, kể cả RECORD_HOLD, nên phải thêm đường lấy mẫu độc lập với CAN cục bộ. Chế độ nguồn encoder không được mở quyền phát CAN |
+| App Master | Chọn chế độ, quản lý quỹ đạo, ghép phiên với app Slave, phát góc theo thời gian và hiển thị trạng thái robot từ đầu xa. Nguồn lệnh duy nhất tại một thời điểm là encoder, thủ công, auto hoặc file. Với encoder/ghi theo, lỗi E1…E7 hoặc mẫu cũ phải dừng phiên |
+| App Slave | Mở COM cầu A, chọn địa chỉ laptop Master, kiểm tra phiên và độ mới của từng gói. Có nút **Cho phép chạy** tại chỗ và **STOP**. Chuyển đích mới nhất xuống cầu, trả trạng thái B về Master. Hiển thị riêng tình trạng Internet, UART và CAN |
+| Uno A mới | Sketch cầu chuyên dụng cho AVR. Ghép khung UART bằng bộ đệm cố định, kiểm tra checksum, giới hạn và phiên. Chạy state machine CAN hiện có: STOP, heartbeat, phân mảnh MOVE/TRACK, đọc trạng thái và lỗi. Giám sát riêng sự sống của app Slave và tuổi đích. Hết quyền hoặc dữ liệu cũ thì dừng phát lệnh và khóa |
+| Uno B hiện tại | Mục tiêu phiên bản đầu là dùng nguyên firmware đã thử tốt ở `8dfac6e`. Điều kiện chấp nhận là A tái tạo đúng hành vi CAN của master cũ kể cả HOME, watchdog, token và đọc đúng thứ tự mảnh |
+
+Serial, UDP, quét COM, camera và xử lý JPEG tiếp tục chạy trong QThread. GUI chỉ lấy bản trạng thái mới nhất. Bên Slave dùng hai lựa chọn COM phân biệt rõ **Cầu điều khiển A** và **Log Uno robot B** nếu cần. Đổi COM, vai trò, IP hoặc nguồn lệnh khi đang hoạt động phải STOP và đóng phiên trước.
+
+## 5. Hợp đồng dữ liệu dự kiến
+
+### 5.1 Góc dùng chung
+
+Dùng độ nguyên tương đối so với HOME. Giữ thứ tự 7 giá trị của quỹ đạo hiện có trên cả Internet và file. Khi đóng gói CAN, cầu A nhân đôi góc vai sang hai kênh giống nhau. Firmware B xử lý chiều quay riêng của từng servo vai.
+
+| Encoder | Chức năng | Kênh servo | Góc lệnh min…max |
+|---|---|---|---|
+| E1 | Đế | J0 | −80…97° |
+| E2 | Vai | J1 và J2 | −30…30° |
+| E3 | Khuỷu | J3 | −43…67° |
+| E4 | Cổ tay 1 | J4 | −73…91° |
+| E5 | Cổ tay 2 | J5 | −77…78° |
+| E6 | Xoay đầu công tác | J6 | −74…89° |
+| E7 | Kẹp | J7 | −76…87° |
+
+Ví dụ `[10,-5,12,0,3,-8,20]` trên mạng thành `MOVE 10 -5 -5 12 0 3 -8 20 20\n` trước khi tính CRC và phân mảnh CAN. Số cuối là stepDelay. Đề xuất dùng 20 ms cho encoder, 40 ms cho HOME/test và TRACK theo cấu hình đang chạy. Bên nhận từ chối toàn bộ gói sai giới hạn, số trường hoặc kiểu dữ liệu.
+
+### 5.2 ESP ⇄ PC Master
+
+Giữ UART0 RX44/TX43, **115200/8N1**. Tận dụng framing ASCII `@payload*XX\n`, XOR các byte từ sau `@` đến trước `*`, hai chữ số hex. Các lệnh PC hiện có dạng `C boot epoch seq op ...`. Đề xuất thêm capability `encoderSourceV1` và lệnh `START SOURCE`. Có thể tái dùng khung mẫu `R boot epoch sampleSeq millis J0 J1 J3 J4 J5 J6 J7` ở 50 Hz. Mỗi mẫu mang thời gian lấy mẫu trên ESP. Trạng thái tách riêng gồm zero, valid[7], scale, boot, epoch và nguyên nhân dừng. App kiểm tra checksum, thứ tự và độ mới. Với nguồn firmware cũ, hiện rõ cần nạp firmware hỗ trợ Internet.
+
+### 5.3 App Master ⇄ App Slave qua tailnet
+
+Đề xuất UDP hai chiều, một JSON UTF-8 trên một datagram, tối đa **1.200 byte**, protocol `R6NET`, phiên bản 1. Dùng cổng đề xuất **15060/UDP** cho Internet mới để tránh nhầm với chế độ mạng cũ 15050. Hai app bind IP Tailscale cục bộ và đúng port đã chọn, chỉ nhận từ endpoint peer đã cấu hình. Mỗi chiều có sequence riêng kiểu uint32, so sánh vòng nửa miền. Phiên dùng ID ngẫu nhiên 128 bit do Slave cấp mới sau ghép đôi. JSON ví dụ một đích đã vào RUNNING:
+
+```json
+{"p":"R6NET","v":1,"type":"POSE","sid":"447d371561af468ca49ad3100ef6b732","seq":421,"echo":73,"mode":"ENCODER","sample":5102,"q":[10,-5,12,0,3,-8,20],"step_ms":20}
+```
+
+| Gói | Chiều, nhịp dự kiến | Ý nghĩa bên nhận |
+|---|---|---|
+| HELLO / WELCOME | Hai chiều khi ghép đôi | Thương lượng phiên bản, nonce mới của mỗi phía, vai trò, capability. WELCOME ràng buộc với nonce của HELLO. Chỉ xác nhận liên lạc |
+| STATUS | Slave → Master, 10 Hz và ngay khi đổi trạng thái | Chứa sid, seq, challenge mới, quyền tại chỗ, boot cầu, token Uno B, CAN, PWM, HOME, trạng thái và tuổi góc phản hồi. Dùng `angles_pwm[8]` kèm cờ fresh. Gửi kèm sequence đích cuối đã nhận khi cần debug |
+| START / ACK | Master → Slave / ngược lại | START mang sid, request ID, mode, echo challenge và quyền do người ở Slave vừa bật. ACK trả request ID, trạng thái hoặc lý do từ chối. START lặp cùng ID chỉ trả lại kết quả, không chạy thêm lần nữa |
+| HB | Master → Slave mỗi 100 ms | Chứng minh Master còn chạy và thấy STATUS gần đây. Bản thân HB không tạo quyền hoặc thay cho mẫu điều khiển |
+| POSE | Master → Slave khoảng 20 Hz với MOVE, 25 Hz với TRACK | Kiểm tra sid, seq, echo, mode, nguồn mẫu và q[7]. Chỉ giữ đích mới nhất. Khi mất một datagram trực tiếp, dùng đích mới kế tiếp nếu còn hạn. Không gửi bù cả hàng lệnh |
+| STOP / STOPPED | Hai phía, ngay khi thao tác/lỗi | Hủy quyền, xóa đích, gửi STOP xuống cầu tại Slave; đồng thời báo peer. Lặp STOP đến khi xác nhận hoặc mất phiên. Một STOP hợp lệ vẫn được xử lý khi đã LOCKED, không chờ thứ tự của POSE |
+| FAULT | Slave → Master khi có lỗi hoặc chiều ngược lại khi nguồn lỗi | Mã nguồn lỗi, token, nguyên nhân đầu tiên. Trạng thái khóa được lặp trong STATUS để mất một datagram vẫn thấy nguyên nhân |
+
+**Độ mới qua hai đồng hồ.** Slave lưu giờ monotonic khi phát từng challenge. Chỉ nhận gói điều khiển có echo của challenge thuộc phiên và còn dưới 500 ms tính từ khi phát. Master cũng hết hạn nếu không còn STATUS mới trong 500 ms. Dùng đồng hồ cục bộ để đo tuổi mẫu ESP/COM, khoảng ngừng và RTT. Không lấy hai giờ Windows trừ nhau. Với encoder đứng yên, số mẫu vẫn phải tiến dù bảy góc bằng lần trước; khi ESP ngừng lấy mẫu, Master phải ngừng cấp đích và phát STOP. Mẫu sai không gia hạn watchdog. Bản tin JSON không cần gửi toàn bộ log hoặc dữ liệu mesh 3D.
+
+### 5.4 App Slave ⇄ Uno A và Uno A ⇄ Uno B
+
+Đề xuất UART của cầu cũng **115200/8N1**, có XOR, LF, giới hạn 150 byte đầu vào. Board tự báo `role=CAN_GATEWAY,version=1,boot,epoch`. Giữ dạng `@C boot epoch seq START mode*XX`, `HB`, `MOVE ...`, `TRACK ... 40` và byte STOP `!`. Trong ví dụ tài liệu, `XX` là chỗ điền checksum. App Slave tạo lại frame và sequence cho UART từ dữ liệu đã xác thực. Không chuyển thẳng văn bản bất kỳ từ Internet vào UART.
+
+Cầu trả bản tin trạng thái ngắn có boot, epoch, ack, state, home, token B, PWM, CAN, 8 góc và tuổi telemetry. Cầu chịu trách nhiệm HOME/giữ HOME, xác nhận điểm đầu playback, phát CAN đúng nhịp và khóa nếu app chỉ gửi HB mà thiếu đích mới khi đang bám. Với HOME do cầu tự điều phối, vẫn cần lease và HB hợp lệ. App Slave chỉ duy trì quyền xuống cầu khi còn cả phiên mạng lẫn dữ liệu nguồn đúng mode.
+
+| CAN ID đang có | Bên phát | Công dụng |
+|---|---|---|
+| 0x080 / 0x100 | A | STOP ưu tiên / heartbeat gắn token của B |
+| 0x200 / 0x210 | A | MOVE / TRACK phân mảnh theo protocol.c, có token, seq, index, bit cuối và CRC16 của nội dung lệnh |
+| 0x300 | B | Status, token, armed, reason, sequence đã nhận, cờ CAN và PWM |
+| 0x301 / 0x302 | B | Hai nửa của cùng snapshot góc PWM; chỉ ghép khi seq và token khớp |
+| 0x303 / 0x304 | B | Capability TRACK theo token / chẩn đoán lỗi RX như ORDER, CRC, POSE, BUS |
+
+Tái dùng logic `test_master`, `protocol` và wrapper CAN đã sửa thứ tự RX. Cầu AVR cần bộ đệm cố định và log theo sự kiện; đo SRAM/stack khi build và khi UART/CAN cùng tải. Mỗi cầu chỉ giữ một pose chờ. Khi STOP, hủy cả mảnh CAN đang gửi và lệnh chưa phát.
+
+## 6. Tín hiệu và thao tác vận hành
+
+1. **Chuẩn bị mạng.** Cài Tailscale trên hai laptop, đăng nhập cùng tailnet. Trên mỗi máy chạy `tailscale ip -4` và `tailscale status`. Ghi lại IP của mình và peer. Chạy `tailscale ping <IP-peer>` ở hai phía để xem máy kia có tới được và đường truyền là direct hay qua relay. RTT của app sẽ đo trên chính luồng điều khiển. Xem [các loại kết nối Tailscale](https://tailscale.com/docs/reference/connection-types).
+2. **Cấu hình quyền.** Cho phép đúng hai máy trao đổi UDP 15060 trong chính sách tailnet và Windows Firewall, giới hạn rule theo IP peer và IP/interface Tailscale. Không cần chuyển tiếp cổng điều khiển 15060 từ router ra Internet. Nếu dùng chính sách grants, kiểm tra cả các quyền rộng đang có vì các grant được cộng lại. Xem [Tailscale grants](https://tailscale.com/docs/features/access-control/grants).
+3. **Mở phía Slave trước.** Đặt robot gần HOME. Chọn Internet – Slave, COM của A và IP Master. Kiểm tra giao diện lần lượt báo `Gateway online → CAN OK → Uno B online → PWM OK → LOCKED`. Người cạnh robot bấm **Cho phép chạy** để cấp quyền cho phiên hiện tại. Bước này chưa chuyển động.
+4. **Mở phía Master.** Chọn Internet – Master, COM ESP, IP Slave, cùng port. Kiểm tra `zero 50/50`, cả 7 encoder hợp lệ, scale kẹp và trạng thái peer. Phải nhìn thấy trạng thái robot do Slave trả về. Mô hình 3D dùng góc PWM được trả về, hiển thị tuổi dữ liệu.
+5. **START theo encoder.** Master gửi START. Slave kiểm tra quyền tại chỗ, gateway, token và phần cứng, rồi yêu cầu A chạy HOME. A gửi heartbeat + MOVE HOME; B xác nhận góc lệnh bằng 0, A giữ HOME 3 s theo logic hiện tại. Chờ tối đa 15 s cho HOME. Chỉ khi Master thấy RUNNING và HOME hoàn tất mới bắt đầu phát đích encoder. Dòng chính là `mẫu ESP → q mạng → q UART → MOVE CAN → PWM → STATUS ngược về Master`.
+6. **Đang chạy.** Hai app hiển thị riêng góc đích, góc PWM, RTT, tuổi gói cuối và số gói bỏ. App Slave có quyền STOP độc lập với Master. Nút STOP Master yêu cầu dừng từ xa, thời gian thực tế phụ thuộc mạng; nếu đường truyền đứt, watchdog tại chỗ xử lý.
+7. **Dừng và kết nối lại.** Cầu gửi STOP, Uno B giữ góc PWM cuối, app hiển thị LOCKED và nguyên nhân đầu tiên. Sau mất mạng, đổi token, reset board hoặc đổi COM, xóa quyền và đích cũ. Ghép phiên mới, cấp phép lại ở Slave, rồi bấm START mới ở Master.
+
+| Chức năng trên Master | Thực thi trong chế độ Internet |
+|---|---|
+| Ghi giữ yên | ESP xuất mẫu về PC Master ở 50 Hz. Nếu đang điều khiển robot, phải STOP và nhận LOCKED trước khi chuyển sang ghi giữ yên. Sau đó có thể ghi riêng tại Master, không gửi START chuyển động, HOME hoặc POSE sang Slave. Lưu JSON trên Master |
+| Ghi có chạy theo | Xin quyền như chạy encoder. Qua HOME mới bắt đầu bản ghi. Mạng nhận pose khoảng 20 Hz, file PC Master lưu mẫu gốc 50 Hz. Lỗi nguồn/mất phiên làm ngắt bản ghi theo và khóa robot |
+| Phát lại | Master đọc file trên PC. Sau HOME, gửi điểm đầu bằng MOVE, đợi cầu xác nhận góc PWM mới trùng điểm đầu. Sau đó mới chạy đồng hồ file và gửi TRACK mỗi 40 ms. Kết thúc khi Slave xác nhận điểm cuối hoặc báo timeout. Góc đã ghi bao gồm scale kẹp lúc ghi |
+| Test thủ công / tự động | Cùng trình tự cho phép, START, HOME và STOP. App Master tạo pose thủ công hoặc chạy profile test đã có. Mỗi mode chỉ có một nơi tạo đích. Mất Master thì Slave khóa kể cả khi đang test |
+| Camera / log | Camera laptop Slave có thể xem cục bộ ngay trong vai trò Slave. Nếu cần xem ảnh từ Master, dùng luồng video UDP riêng, ví dụ 15061, theo worker JPEG đã có. Ưu tiên điều khiển khi thiếu băng thông. Nhãn log ghi rõ ESP, PC Master, PC Slave, cầu A hay Uno B |
+
+## 7. Mất kết nối và nguyên nhân khóa
+
+| Sự kiện | Hành vi dự kiến và cách kiểm tra |
+|---|---|
+| Rút USB ESP hoặc encoder lỗi khi chạy theo | Master báo lỗi nguồn, gửi STOP và dừng cấp mẫu. Slave không được làm mới lease bằng đích cũ |
+| Internet mất một chiều, peer ngủ, app Master treo | Challenge/STATUS/HB hoặc POSE hết hạn 500 ms. Slave hủy quyền và yêu cầu A STOP. Đo thời gian tới lệnh STOP tại từng tầng; khoảng 500 ms là ngưỡng cục bộ, không bảo đảm servo thực dừng cơ học trong 500 ms |
+| App Slave treo, rút USB A | A hết HB/đích và khóa; nếu A mất nguồn thì B hết heartbeat/CAN pose và khóa bằng watchdog hiện có |
+| CAN đứt, Uno B reset, token đổi hoặc RX lỗi | A ngừng phát chuyển động. Hai app hiện token, `SLAVE_SESSION_CHANGED` và snapshot `[SLAVE RX]` nếu B gửi được. Dữ liệu PWM cũ phải được đánh dấu cũ |
+| UDP trùng, đảo thứ tự, trễ, từ IP khác hoặc phiên trước | Bỏ gói, không đổi đích hoặc kéo dài lease. STOP có ưu tiên riêng trong phiên hợp lệ. Kết nối lại không phát quỹ đạo còn dang dở |
+| Lỗi chỉ ở video hoặc ổ đĩa | Video bỏ frame cũ. Báo lỗi lưu file trên Master, giữ bản ghi tạm để lưu lại. Worker video/file không chặn vòng điều khiển |
+
+Log chỉ ghi chuyển trạng thái, START/STOP, nguyên nhân khóa và thống kê lỗi gộp tối đa một lần/giây cho mỗi loại. Hiển thị riêng **STOP đã yêu cầu**, **cầu đã nhận** và **Uno B đã khóa**. STOP phần mềm giữ lệnh PWM cuối; người cạnh robot cần có cách ngắt nguồn servo trực tiếp khi nghiệm thu.
+
+## 8. Trình tự triển khai và nghiệm thu
+
+| Bước | Việc thực hiện | Điều kiện đạt |
+|---|---|---|
+| 1. Kiểm tra nguồn encoder | Thêm SOURCE cho ESP; thử với laptop Master và tay master khi không có CAN ở đầu ESP | Mở COM không gây chuyển động, đủ 7 mẫu, đúng dấu/zero/scale. Mất cảm biến có nguyên nhân rõ |
+| 2. Thử cầu trên bàn | Nạp sketch A, nối MCP A–B, kiểm tra capability, token, status và lỗi RX trước khi cấp nguồn công suất servo | CAN 125k/8MHz, hai nửa góc ghép đúng, xử lý STOP trong lúc phân mảnh, reset không tự START |
+| 3. Thử app và giao thức | Hai app/loopback với UART mô phỏng, sau đó hai laptop trên LAN và tailnet. Chèn gói mất/trùng/trễ, đổi phiên, đóng app khi đang chạy | Mỗi START chỉ chạy một lần, dữ liệu cũ không gia hạn quyền, STOP không phải chờ GUI/video. Lưu log hai phía để đối chiếu |
+| 4. Thử trên robot | Có người tại Slave; bắt đầu gần HOME với bản ghi nhỏ, thử riêng vai đồng bộ và kẹp, sau đó thử END/STOP ở cả hai máy | Xác nhận chiều, biên độ, trình tự HOME, điểm đầu/cuối và quyền tại chỗ. Rút từng kết nối phải khóa và cần START mới |
+| 5. So sánh vận hành | Ghi giữ yên, ghi theo, lưu/xóa/phát file cũ và mới, manual, auto, scale. Đo RTT trung vị/p95, khoảng trống giữa pose, số gói bỏ và thời gian khóa trên mạng thật | Báo cáo riêng direct/relay, có/không video. Đối chiếu bản cục bộ đã chạy tốt; chạy lại test giao thức, GUI và EXE cho cả hai vai trò |
+
+## 9. Quyết định cần chốt khi bắt đầu làm phần cứng
+
+- Tài liệu dùng **Uno R3 5 V + MCP2515/TJA1050 8 MHz** làm cầu A. Đối chiếu đúng tên board, điện áp và ký hiệu thạch anh trên module bạn có trước khi nạp hoặc cấp điện.
+- Một cáp USB điều khiển tới A là đủ để vận hành. Cáp USB thứ hai tới B phục vụ chẩn đoán. Giao diện cần cho nhận biết hai vai trò kể cả khi Windows đổi số COM.
+- Thư viện quỹ đạo đặt trên PC Master. Phía Slave nhận đích theo thời gian để người ở Master có thể STOP và theo dõi một phiên duy nhất. Khi mạng không đủ độ mới, hệ thống khóa và yêu cầu thao tác lại.
+- Tiêu chí hoàn thành của lần viết tài liệu là chốt kiến trúc, đường dây và hợp đồng dữ liệu. Các nút Internet, firmware cầu và phép đo độ trễ hai địa điểm thuộc giai đoạn triển khai tiếp theo.
