@@ -34,7 +34,7 @@ subprocess.run([shutil.which('g++'),'-std=c++17','-Wall','-Wextra','-Werror',
     str(Path(__file__).with_name('test_slave_sketch.cpp')),*slave_objects,
     '-o',str(sketch_exe)],check=True)
 subprocess.run([str(sketch_exe)],check=True)
-gateway=root/'internet_gateway_uno'
+gateway=root/'internet_gateway_nano'
 for name in ('protocol.h','protocol.c','can_io.h'):
     assert (gateway/name).read_bytes()==(slave/name).read_bytes(),name
 gateway_objects=list(slave_objects)

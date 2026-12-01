@@ -8,7 +8,7 @@
 |---|---|---|
 | Cả hai laptop Windows | Cùng file `dist/Internet/Robot6DOF.exe` của bản bàn giao này. Nếu tự build bằng `build.ps1`, file mặc định nằm ở `dist/Robot6DOF.exe` | Hàng chọn COM có ba lựa chọn **Cục bộ**, **Internet – Master**, **Internet – Slave** |
 | ESP32-S3 cạnh tay master | [code_master_uart_101.ino](firmware/can101/code_master_uart_101/code_master_uart_101.ino) | Trạng thái UART có `encoderSourceV1=1`. App có thể yêu cầu `START SOURCE` khi ESP chỉ cắm USB và encoder |
-| Uno A mới cạnh robot | [internet_gateway_uno.ino](firmware/can101/internet_gateway_uno/internet_gateway_uno.ino) | UART 115200/8N1 tự xuất dòng `@G1` khoảng 10 lần/s. Chọn board **Arduino Uno** và cổng riêng của A khi nạp |
+| Nano A mới cạnh robot | [internet_gateway_nano.ino](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) | UART 115200/8N1 tự xuất dòng `@G1` khoảng 10 lần/s. Chọn board **Arduino Nano** và cổng riêng của A khi nạp |
 | Uno B đang lái servo | [code_slave_101.ino](firmware/can101/code_slave_101/code_slave_101.ino) | Tiếp tục dùng bản CAN101 đã chạy tốt. Phát quỹ đạo cần bản có capability TRACK. COM thứ hai trong app Slave dùng đọc log B |
 
 Trong Arduino IDE, mở file `.ino` ngay trong thư mục sketch có các file `.c/.h` đi kèm. Trước khi đổi từ cục bộ sang Internet, STOP phiên cũ và tách đầu CAN của ESP khỏi bus robot để A là nguồn lệnh duy nhất. Khi thử lần đầu, kiểm tra COM và trạng thái khi nguồn công suất servo đang ngắt. Khi thử có nguồn, bố trí người cạnh robot có thể ngắt nguồn servo.
@@ -28,11 +28,11 @@ Cơ sở đối chiếu trong repo gồm [app và các giao thức](main.py), [c
 
 ## 2. Sơ đồ và vai trò hai Arduino
 
-Giả định thiết kế là **hai Arduino tổng cộng ở phía slave**. Board A là **Uno R3 mới làm cầu USB–CAN**. Board B là **Uno hiện tại đã gắn trên robot**. Laptop Slave mở COM của A để điều khiển. Nếu cắm USB của cả A và B vào laptop, COM của B chỉ dùng xem log hoặc nạp firmware khi đã dừng. Mở Serial Monitor có thể làm Uno reset, vì vậy nên mở trước khi cho chạy. Chọn cổng bằng vai trò board báo về sau kết nối, tránh phụ thuộc số COM.
+Giả định thiết kế là **hai Arduino tổng cộng ở phía slave**. Board A là **Nano Classic ATmega328P 5 V làm cầu USB–CAN**. Board B là **Uno hiện tại đã gắn trên robot**. Laptop Slave mở COM của A để điều khiển. Nếu cắm USB của cả A và B vào laptop, COM của B chỉ dùng xem log hoặc nạp firmware khi đã dừng. Mở Serial Monitor có thể làm Uno reset, vì vậy nên mở trước khi cho chạy. Chọn cổng bằng vai trò board báo về sau kết nối, tránh phụ thuộc số COM.
 
 ```text
 TẠI TAY MASTER                                      TẠI ROBOT SLAVE
-7 AS5600 → ESP32-S3 ⇄ USB-UART ⇄ App Master          App Slave ⇄ USB-UART ⇄ Uno A
+7 AS5600 → ESP32-S3 ⇄ USB-UART ⇄ App Master          App Slave ⇄ USB-UART ⇄ Nano A
                                    ╰──── UDP qua Tailscale ────╯             ⇅ SPI
                                                                         MCP2515 A
                                                                              ⇅ CANH/L
@@ -43,26 +43,46 @@ TẠI TAY MASTER                                      TẠI ROBOT SLAVE
                                                                     ↳ trả ngược về hai app
 ```
 
-Hai laptop chạy cùng một EXE. Màn hình đầu có **Cục bộ**, **Internet – Master** và **Internet – Slave**. Mỗi lần chỉ một nguồn được quyền điều khiển robot. Trong chế độ Internet, phần cứng CAN của ESP ở xa có thể tháo khỏi bus; Uno A là bên duy nhất phát lệnh trên bus robot. Khi chuyển về cách dùng cũ, dừng và khóa trước khi đổi nguồn CAN.
+Hai laptop chạy cùng một EXE. Màn hình đầu có **Cục bộ**, **Internet – Master** và **Internet – Slave**. Mỗi lần chỉ một nguồn được quyền điều khiển robot. Trong chế độ Internet, phần cứng CAN của ESP ở xa có thể tháo khỏi bus; Nano A là bên duy nhất phát lệnh trên bus robot. Khi chuyển về cách dùng cũ, dừng và khóa trước khi đổi nguồn CAN.
 
 ## 3. Đấu dây tại bàn robot
 
-Chuẩn bị một Uno R3 loại ATmega328P 5 V, cáp USB có dữ liệu và một module MCP2515 có **transceiver CAN**, đúng loại 5 V và thạch anh 8 MHz như module B. Có thể dùng lại module trước đây ở đầu ESP nếu kiểm tra đúng phiên bản và điện áp. Với board khác Uno R3 hoặc module 3,3 V, cần đối chiếu pinout và nguồn trước khi đấu.
+```text
+Laptop Slave ── USB ── Nano Classic A           MCP2515 A (5 V, 8 MHz)
+                       5V   ─────────────────── VCC
+                       GND  ─────────────────── GND
+                       D10  ─────────────────── CS / SS
+                       D11  ──────────────────► SI / MOSI
+                       D12  ◄────────────────── SO / MISO
+                       D13  ──────────────────► SCK
+                                                INT để trống
+
+                       MCP2515 A                MCP2515 B ── SPI ── Uno B ── PCA9685
+                       CANH ─────────────────── CANH
+                       CANL ─────────────────── CANL
+                       GND  ─────────────────── GND
+```
+
+**Nạp và nhận diện cầu.** Trong Arduino IDE chọn **Tools → Board → Arduino AVR Boards → Arduino Nano**, chọn **Processor → ATmega328P** và COM của Nano. Nếu board dùng bootloader cũ, chọn **ATmega328P (Old Bootloader)** khi nạp. Khi chạy app, UART dùng 115200/8N1 cho cả hai lựa chọn. [Hướng dẫn chọn processor của Arduino](https://support.arduino.cc/hc/en-us/articles/4401874304274-Select-the-right-processor-for-Arduino-Nano)
+
+Sau khi nạp, có thể mở Serial Monitor ở 115200 để kiểm tra có dòng `@G1`, rồi đóng Monitor để nhả COM. Trong EXE hiện tại chọn **Internet – Slave** và chọn COM của Nano ở ô **COM của cầu Uno A**. Đây là nhãn cũ của cổng điều khiển. Ô **Log Uno B** dành cho cổng USB riêng của robot. Kiểm tra trạng thái LOCKED, CAN 0x00, slave=1 và PWM=1 trước khi cấp quyền chạy.
+
+Chuẩn bị một Nano Classic ATmega328P 5 V / 16 MHz, cáp USB có dữ liệu và một module MCP2515 có **transceiver CAN**, đúng loại 5 V và thạch anh 8 MHz như module B. Có thể dùng lại module trước đây ở đầu ESP nếu kiểm tra đúng phiên bản và điện áp. Sơ đồ này áp dụng cho Nano Classic 5 V và module MCP2515/TJA1050 5 V.
 
 | Từ | Đến | Mục đích |
 |---|---|---|
-| USB laptop Slave | USB Uno A | Cấp nguồn logic cho Uno A và mở cổng USB–UART. Chừa D0/RX và D1/TX cho UART phần cứng |
-| Uno A 5V, GND | VCC, GND của MCP2515 A loại 5 V | Nguồn logic và mốc tín hiệu |
-| Uno A D10 | CS hoặc SS của MCP2515 A | Chọn chip SPI |
-| Uno A D11/MOSI | SI hoặc MOSI | Dữ liệu từ Uno sang MCP2515 |
-| Uno A D12/MISO | SO hoặc MISO | Dữ liệu từ MCP2515 về Uno |
-| Uno A D13/SCK | SCK | Clock SPI |
-| INT của MCP2515 A | Để trống | Firmware dự kiến đọc bằng polling như bản hiện tại |
+| USB laptop Slave | USB Nano A | Cấp nguồn logic cho Nano A và mở cổng USB–UART. Chừa D0/RX và D1/TX cho UART phần cứng |
+| Nano A 5V, GND | VCC, GND của MCP2515 A loại 5 V | Nguồn logic và mốc tín hiệu |
+| Nano A D10 | CS hoặc SS của MCP2515 A | Chọn chip SPI |
+| Nano A D11/MOSI | SI hoặc MOSI | Dữ liệu từ Nano sang MCP2515 |
+| Nano A D12/MISO | SO hoặc MISO | Dữ liệu từ MCP2515 về Nano |
+| Nano A D13/SCK | SCK | Clock SPI |
+| INT của MCP2515 A | Để trống | Firmware đọc trạng thái MCP2515 qua SPI |
 | CANH, CANL, GND của module A | CANH, CANL, GND tương ứng của module B | Nối hai đầu CAN bằng cặp dây xoắn H/L và dây mass tham chiếu cho cấu hình hai module hiện tại |
 | Uno B và MCP2515 B | Giữ SPI D10–D13 như bộ đã chạy | Uno B vẫn là slave nhận CAN |
 | Uno B A4/SDA, A5/SCL, D5 | PCA9685 SDA, SCL, OE tương ứng | Giữ bộ dây điều khiển PWM và nguồn servo hiện tại |
 
-Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**. Kiểm tra jumper/điện trở có sẵn trước khi gắn thêm. Với bus hai đầu đã ngắt nguồn, hai điện trở song song cho kết quả xấp xỉ 60 Ω giữa H và L. Đặt cả hai controller ở **125 kbit/s, MCP 8 MHz**. Giữ nguồn công suất servo riêng theo bộ đã hoạt động. Khi A và B đều cắm USB, nối mass tham chiếu theo sơ đồ, tránh nối chung hai đường +5 V từ hai cổng USB. Đối chiếu [pinout chính thức Uno R3](https://docs.arduino.cc/static/c57a658e0f7afad334f6f73e82dfd83d/A000066-full-pinout.pdf) và [dây robot đang dùng](firmware/can101/code_slave_101/README.md).
+Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**. Kiểm tra jumper/điện trở có sẵn trước khi gắn thêm. Với bus hai đầu đã ngắt nguồn, hai điện trở song song cho kết quả xấp xỉ 60 Ω giữa H và L. Đặt cả hai controller ở **125 kbit/s, MCP 8 MHz**. Giữ nguồn công suất servo riêng theo bộ đã hoạt động. Khi A và B đều cắm USB, nối mass tham chiếu theo sơ đồ, tránh nối chung hai đường +5 V từ hai cổng USB. Đối chiếu [pinout chính thức Nano Classic](https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf) và [dây robot đang dùng](firmware/can101/code_slave_101/README.md).
 
 ## 4. Phần mềm trên mỗi thiết bị
 
@@ -71,7 +91,7 @@ Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**
 | ESP32-S3 | Thêm chế độ nguồn encoder qua UART, nhận diện bằng capability mới. Người dùng có thể xem log, zero, scale, lỗi từ trường; sau lệnh bắt đầu lấy mẫu, xuất 7 góc đã hiệu chuẩn, số mẫu và thời gian. Firmware hiện kiểm tra slave CAN trước START, kể cả RECORD_HOLD, nên phải thêm đường lấy mẫu độc lập với CAN cục bộ. Chế độ nguồn encoder không được mở quyền phát CAN |
 | App Master | Chọn chế độ, quản lý quỹ đạo, ghép phiên với app Slave, phát góc theo thời gian và hiển thị trạng thái robot từ đầu xa. Nguồn lệnh duy nhất tại một thời điểm là encoder, thủ công, auto hoặc file. Với encoder/ghi theo, lỗi E1…E7 hoặc mẫu cũ phải dừng phiên |
 | App Slave | Mở COM cầu A, chọn địa chỉ laptop Master, kiểm tra phiên và độ mới của từng gói. Có nút **Cho phép chạy** tại chỗ và **STOP**. Chuyển đích mới nhất xuống cầu, trả trạng thái B về Master. Hiển thị riêng tình trạng Internet, UART và CAN |
-| Uno A mới | Sketch cầu chuyên dụng cho AVR. Ghép khung UART bằng bộ đệm cố định, kiểm tra checksum, giới hạn và phiên. Chạy state machine CAN hiện có: STOP, heartbeat, phân mảnh MOVE/TRACK, đọc trạng thái và lỗi. Giám sát riêng sự sống của app Slave và tuổi đích. Hết quyền hoặc dữ liệu cũ thì dừng phát lệnh và khóa |
+| Nano A mới | Sketch cầu chuyên dụng cho AVR. Ghép khung UART bằng bộ đệm cố định, kiểm tra checksum, giới hạn và phiên. Chạy state machine CAN hiện có: STOP, heartbeat, phân mảnh MOVE/TRACK, đọc trạng thái và lỗi. Giám sát riêng sự sống của app Slave và tuổi đích. Hết quyền hoặc dữ liệu cũ thì dừng phát lệnh và khóa |
 | Uno B hiện tại | Mục tiêu phiên bản đầu là dùng nguyên firmware đã thử tốt ở `8dfac6e`. Điều kiện chấp nhận là A tái tạo đúng hành vi CAN của master cũ kể cả HOME, watchdog, token và đọc đúng thứ tự mảnh |
 
 Serial, UDP, quét COM, camera và xử lý JPEG tiếp tục chạy trong QThread. GUI chỉ lấy bản trạng thái mới nhất. Bên Slave dùng hai lựa chọn COM phân biệt rõ **Cầu điều khiển A** và **Log Uno robot B** nếu cần. Đổi COM, vai trò, IP hoặc nguồn lệnh khi đang hoạt động phải STOP và đóng phiên trước.
@@ -118,7 +138,7 @@ Giữ UART0 RX44/TX43, **115200/8N1**. Tận dụng framing ASCII `@payload*XX\n
 
 **Độ mới qua hai đồng hồ.** Slave lưu giờ monotonic khi phát từng challenge. Chỉ nhận gói điều khiển có echo của challenge thuộc phiên và còn dưới 500 ms tính từ khi phát. Master cũng hết hạn nếu không còn STATUS mới trong 500 ms. Dùng đồng hồ cục bộ để đo tuổi mẫu ESP/COM, khoảng ngừng và RTT. Không lấy hai giờ Windows trừ nhau. Với encoder đứng yên, số mẫu vẫn phải tiến dù bảy góc bằng lần trước; khi ESP ngừng lấy mẫu, Master phải ngừng cấp đích và phát STOP. Mẫu sai không gia hạn watchdog. Bản tin JSON không cần gửi toàn bộ log hoặc dữ liệu mesh 3D.
 
-### 5.4 App Slave ⇄ Uno A và Uno A ⇄ Uno B
+### 5.4 App Slave ⇄ Nano A và Nano A ⇄ Uno B
 
 UART cầu dùng **115200/8N1**, XOR và LF, tối đa 150 byte trước LF. App nhận diện cầu qua `@G1`. Lệnh có dạng `@C boot epoch seq START mode*XX`, cùng tiền tố cho `HB`, `MOVE ...`, `TRACK ... 40`. Byte `!` yêu cầu khóa ngay. `XX` là checksum XOR hai chữ số hex. App Slave tạo frame UART sau khi kiểm tra gói Internet.
 
@@ -184,7 +204,7 @@ Log chỉ ghi chuyển trạng thái, START/STOP, nguyên nhân khóa và thốn
 
 ## 9. Quyết định cần chốt khi bắt đầu làm phần cứng
 
-- Tài liệu dùng **Uno R3 5 V + MCP2515/TJA1050 8 MHz** làm cầu A. Đối chiếu đúng tên board, điện áp và ký hiệu thạch anh trên module bạn có trước khi nạp hoặc cấp điện.
+- Tài liệu dùng **Nano Classic 5 V + MCP2515/TJA1050 8 MHz** làm cầu A. Đối chiếu đúng tên board, điện áp và ký hiệu thạch anh trên module bạn có trước khi nạp hoặc cấp điện.
 - Một cáp USB điều khiển tới A là đủ để vận hành. Cáp USB thứ hai tới B phục vụ chẩn đoán. Giao diện cần cho nhận biết hai vai trò kể cả khi Windows đổi số COM.
 - Thư viện quỹ đạo đặt trên PC Master. Phía Slave nhận đích theo thời gian để người ở Master có thể STOP và theo dõi một phiên duy nhất. Khi mạng không đủ độ mới, hệ thống khóa và yêu cầu thao tác lại.
 - Để thử camera, sau khi hai app báo Peer online, cho phép cổng UDP điều khiển + 1 (mặc định 15061) từ Slave sang Master trong tailnet và firewall. Bật camera tại Slave, chọn camera USB tại đó, bật nhận bằng nút camera ở Master. Ảnh và lệnh chạy qua hai worker riêng.

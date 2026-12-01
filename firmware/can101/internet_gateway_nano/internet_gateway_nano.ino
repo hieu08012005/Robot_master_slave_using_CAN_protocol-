@@ -1,4 +1,4 @@
-// Uno A: USB-UART from the slave laptop, CAN to the existing actuator Uno B.
+// Nano Classic A (ATmega328P, 5 V): USB-UART to laptop, hardware SPI to MCP2515.
 #include <Arduino.h>
 #include <EEPROM.h>
 #include <avr/wdt.h>
@@ -6,7 +6,8 @@
 #include "pc_protocol.h"
 #include "test_master.h"
 
-RobotCAN bus(10);
+constexpr uint8_t CAN_CS_PIN = 10;  // Nano D10. SPI uses D11 MOSI, D12 MISO, D13 SCK.
+RobotCAN bus(CAN_CS_PIN);
 test_master_t link;
 pose_t goal;
 uint32_t bootId, epoch=1, seq, hbAt, goalAt, startAt, homeAt, anglesAt, capAt, statusAt;

@@ -7,7 +7,7 @@
 #define PSTR(text) text
 #define snprintf_P snprintf
 using std::min;
-#include "../internet_gateway_uno/internet_gateway_uno.ino"
+#include "../internet_gateway_nano/internet_gateway_nano.ino"
 #include "slave_state.h"
 uint32_t mockTime=0;
 uint8_t MCUSR=0;
