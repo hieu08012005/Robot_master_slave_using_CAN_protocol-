@@ -1,5 +1,12 @@
 # App laptop → UART → ESP32-S3 → CAN → Uno
 
+## Lấy lại mốc master từ app — 05/12/2026
+
+1. Nạp [firmware UART101 mới cho ESP32-S3](firmware/can101/code_master_uart_101/code_master_uart_101.ino) và mở EXE mới. Dùng chế độ **Cục bộ** hoặc **Internet – Master** trên máy cắm ESP32.
+2. Bấm STOP nếu robot đang chạy, ghi hoặc phát quỹ đạo. Đặt tay master ở tư thế HOME mong muốn.
+3. Bấm **Lấy lại mốc master** và giữ tay master yên tới khi app báo **Đã lấy mốc master • 50/50**. Thường mất khoảng một giây nếu cả 7 encoder ổn định. Nếu hết 10 giây, kiểm tra nam châm và thử lại.
+4. Bấm START khi muốn chạy. Việc lấy mốc đặt góc tương đối của 7 encoder về 0 và giữ slave khóa. Nó lưu mốc trong RAM của ESP32 đến lần reset tiếp theo.
+
 **Bản sửa RX CAN 28/11/2026:** nạp sketch từ `E:\App_robot_6dof\firmware\can101\code_master_uart_101` và `E:\App_robot_6dof\firmware\can101\code_slave_101` để có bản mới nhất. Các đường dẫn xuất `E:\code_robot6_dof` bên dưới là bản bàn giao cũ, chưa tự đồng bộ lần sửa này. Sửa đọc RXB0/RXB1 có thể đảo mảnh; bổ sung `[SLAVE RX]` phân biệt ORDER/CRC/POSE/BUS khi khóa reason4. Không đổi EXE, watchdog, góc/HOME hay START/STOP. Xem [README slave](firmware/can101/code_slave_101/README.md).
 
 Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. Không cần cài Python, Internet hoặc Wi-Fi ESP32. Camera USB chỉ hiển thị trên laptop đang chạy app.

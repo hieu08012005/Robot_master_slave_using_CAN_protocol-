@@ -76,8 +76,27 @@ int main(){
     assert(encoder.gripper_scale==3 && !active());
     Serial.feed(cmd("GRIP_SCALE 4.00",epoch-1));run(20);
     assert(encoder.gripper_scale==3);
+    const unsigned framesBeforeZero=motionFrames;
+    encoder0Raw=987;
+    Serial.feed(cmd("ZERO_MASTER",epoch));run(100);
+    assert(masterZeroState==ZERO_SAMPLING && masterZeroRevision==1 && encoder.count<50);
+    Serial.feed(cmd("START AUTO",epoch));run(1100);
+    assert(masterZeroState==ZERO_DONE && encoder.zero[0]==987 && encoder.pose[0]==0);
+    assert(encoder.gripper_scale==3 && !active() && motionFrames==framesBeforeZero);
+    Serial.feed(cmd("ZERO_MASTER",epoch));run(100);
+    Serial.feed("!\n");run(1500);
+    assert(masterZeroState==ZERO_CANCELED && encoder.count==0 && motionFrames==framesBeforeZero);
+    Serial.feed(cmd("ZERO_MASTER",epoch));run(20);
+    injectSensorError=true;run(10050);
+    assert(masterZeroState==ZERO_TIMEOUT && encoder.count==0);
+    injectSensorError=false;encoder0Raw=100;run(100);
+    Serial.feed(cmd("ZERO_MASTER",epoch));run(1100);
+    assert(masterZeroState==ZERO_DONE && encoder.zero[0]==100 && motionFrames==framesBeforeZero);
     auto start=cmd("START AUTO",epoch);Serial.feed(start);run(4500,true);
     assert(active() && slave.armed && !homing);
+    const uint32_t zeroRevision=masterZeroRevision;
+    Serial.feed(cmd("ZERO_MASTER",epoch));run(20,true);
+    assert(active() && masterZeroRevision==zeroRevision);
     assert(slave.target.delay_ms==40); // AUTO remains slow.
     auto oldEpoch=epoch;Serial.feed("!\n");run(200,true);
     assert(!active() && epoch!=oldEpoch && !strcmp(firstCause,"USER_STOP"));

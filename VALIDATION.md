@@ -1,5 +1,11 @@
 # Kết quả kiểm chứng
 
+## 05/12/2026 — lấy lại mốc master từ app
+
+- 50 kiểm thử Python đạt, gồm khung UART, không phát lệnh khi chỉ kết nối, khóa START trong lúc lấy mốc, hủy lệnh chờ khi STOP và gửi `ZERO_MASTER` tới đúng ESP32 trong chế độ Internet – Master qua hai đầu UDP mô phỏng.
+- `run_pc_uart_tests.py` với sketch ESP32 thật và ngoại vi giả lập xác nhận mốc mới, giữ scale, khóa START trong lúc lấy mẫu, STOP hủy, hết 10 giây khi cảm biến lỗi và lấy lại được mốc sau khi khắc phục. Không phát frame góc CAN khi lấy mốc.
+- Source GUI và EXE smoke bấm nút, nhận xác nhận `50/50`, kiểm tra chỉ một lệnh `ZERO_MASTER` được gửi trước START, rồi tiếp tục kiểm tra điều khiển và quỹ đạo. ESP32-S3 compile **297193 byte flash / 19656 byte RAM tĩnh**. Chưa nạp hoặc thử trên robot thật.
+
 ## 28/11/2026 — sửa thứ tự đọc hai bộ đệm MCP2515
 
 - Từ log người dùng: Uno khóa reason4/CAN00 lúc14:45:32 và14:45:46, master báo phiên slave đổi; init/setup xuất hiện lại lúc14:41:42 là một lần khởi động lại riêng, chưa xác định nguồn/reset/watchdog. Chưa đủ dữ liệu để khẳng định lỗi góc min/max hay nguyên nhân reset.

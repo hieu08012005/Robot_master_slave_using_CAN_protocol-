@@ -2,6 +2,8 @@
 
 **Bản triển khai ngày 29/11/2026.** Hệ thống cục bộ tại mốc `8dfac6e` đã được người vận hành thử trên robot. Phần Internet đã được thử bằng hai app qua UDP loopback với UART mô phỏng và bằng sketch cầu nối với logic Uno B trên máy tính. Việc đo độ trễ qua hai địa điểm và thử cơ cấu thật còn cần thực hiện tại robot.
 
+**Lấy lại mốc master từ 05/12/2026.** Trên laptop **Internet – Master**, dừng phiên, đặt tay master ở HOME rồi bấm **Lấy lại mốc master**. ESP32 lấy 50 mẫu yên qua lệnh UART cục bộ. Dùng EXE và firmware ESP32 mới. [Các bước lấy lại mốc](HUONG_DAN_APP_UART_CAN.md#lấy-lại-mốc-master-từ-app--05122026)
+
 ### Chuẩn bị đúng phiên bản
 
 | Thiết bị | File cần dùng | Cách nhận biết |

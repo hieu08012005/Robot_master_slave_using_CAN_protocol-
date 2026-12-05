@@ -2146,6 +2146,10 @@ def can_decode(line):
     for key, maximum in (("trajectoryVersion", 1), ("slaveTrack", 1), ("recording", 1), ("playbackReady", 1), ("recordDrops", 0xffffffff)):
         if key in d and (type(d[key]) is not int or not 0 <= d[key] <= maximum):
             raise ValueError("Sai trạng thái quỹ đạo")
+    if "masterZero" in d or "masterZeroRevision" in d:
+        for key, maximum in (("masterZero", 4), ("masterZeroRevision", 0xffffffff)):
+            if type(d.get(key)) is not int or not 0 <= d[key] <= maximum:
+                raise ValueError("Sai trạng thái lấy mốc master")
     return d
 
 
@@ -2261,6 +2265,9 @@ class CanSession:
         self.requested_at = 0.0
         self.selected = "ENCODER"
         self.pending_scale = None
+        self.pending_zero = False
+        self.zero_confirmation = None
+        self.zero_unconfirmed = False
         self.record_state = "IDLE"
         self.record_samples = []
         self.record_origin = self.record_sequence = None
@@ -2295,6 +2302,9 @@ class CanSession:
             self.waiting = False
             self.pose = (0,) * 7
             self.pending_scale = None
+            self.pending_zero = False
+            self.zero_confirmation = None
+            self.zero_unconfirmed = False
             self.generation += 1
 
     def stop(self):
@@ -2314,6 +2324,9 @@ class CanSession:
                 return False
             self.data = d
             self.seen = now
+            if self.zero_confirmation and d.get("masterZeroRevision", self.zero_confirmation[0]) != self.zero_confirmation[0]:
+                self.zero_confirmation = None
+                self.zero_unconfirmed = False
             if self.lease and self.selected in RECORD_MODES and d.get("recording") and d.get("recordDrops", 0):
                 self.stop(); self.trajectory_message = "Master báo thiếu mẫu UART; đã hủy bản ghi"
             if self.lease:
@@ -2328,6 +2341,8 @@ class CanSession:
         with self.lock:
             d = self.data
             if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease:
+                return False
+            if self.zero_confirmation or d.get("masterZero") == 1:
                 return False
             offline_hold = mode == "RECORD_HOLD" and d.get("netSource") and not d["armed"]
             if d["state"] != "LOCKED" or (not offline_hold and
@@ -2355,6 +2370,46 @@ class CanSession:
             if not self.lease or self.waiting or self.selected != "MANUAL":
                 return False
             self.pose = values
+            return True
+
+    def master_zero_status(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            d = self.data
+            fresh = self.online and d is not None and now-self.seen <= WATCHDOG
+            supported = fresh and "masterZero" in d
+            waiting = self.zero_confirmation is not None
+            busy = waiting or (supported and d["masterZero"] == 1)
+            ready = supported and not busy and not self.lease and not self.stop_requested and (
+                d["state"] == "LOCKED" and not d["armed"] and not any(d["valid"]))
+            if not fresh:
+                label = "Chờ dữ liệu master"
+            elif not supported:
+                label = "Cần firmware master hỗ trợ lấy lại mốc"
+            elif waiting:
+                label = "Chờ master xác nhận"
+            elif d["masterZero"] == 1:
+                label = f"Giữ master yên • {d['zero']}/50 mẫu"
+            elif self.zero_unconfirmed:
+                label = "Master chưa xác nhận lấy mốc"
+            elif d["masterZero"] == 2:
+                label = "Đã lấy mốc master • 50/50"
+            elif d["masterZero"] == 3:
+                label = "Hết 10 giây. Giữ master yên và kiểm tra encoder."
+            elif d["masterZero"] == 4:
+                label = "Đã hủy lấy mốc"
+            else:
+                label = f"Mốc master • {d['zero']}/50 mẫu"
+            return bool(ready), bool(busy), label
+
+    def request_master_zero(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            if not self.master_zero_status(now)[0]:
+                return False
+            self.pending_zero = True
+            self.zero_confirmation = (self.data["masterZeroRevision"], now)
+            self.zero_unconfirmed = False
             return True
 
     def set_gripper_scale(self, value, now=None):
@@ -2477,11 +2532,21 @@ class CanSession:
                 return self.generation, [b"!\n"]
             if not self.data or now-self.seen > WATCHDOG:
                 self.pending_scale = None
+                self.pending_zero = False
+                self.zero_confirmation = None
                 return self.generation, []
+            if self.zero_confirmation and now-self.zero_confirmation[1] > 1.5:
+                self.pending_zero = False
+                self.zero_confirmation = None
+                self.zero_unconfirmed = True
             def pack(op):
                 self.seq = (self.seq+1) & 0xffffffff
                 return can_frame(f'C {self.data["boot"]} {self.data["epoch"]} {self.seq} {op}')
             result = []
+            if self.pending_zero:
+                self.pending_zero = False
+                if self.data["state"] == "LOCKED" and not self.data["armed"]:
+                    result.append(pack("ZERO_MASTER"))
             if self.pending_scale is not None:
                 result.append(pack(f"GRIP_SCALE {self.pending_scale:.2f}"))
                 self.pending_scale = None
@@ -2755,7 +2820,7 @@ class InternetRobotThread(IoThread):
             if notify and self.sid and self.op != "RECORD_HOLD":
                 self.packet("STOP")
                 self.stop_sid=self.sid
-            if self.src and self.op in ("ENCODER", *RECORD_MODES):
+            if self.src:
                 self.write(b"!\n")
         else:
             if self.g:
@@ -2965,6 +3030,9 @@ class InternetRobotThread(IoThread):
             words=can_payload(frame).decode().split()[4:]
             if words[0]=="GRIP_SCALE" and self.src:
                 self.board(" ".join(words))
+            elif words[0]=="ZERO_MASTER" and self.src and not self.op and now-self.src_at<WATCHDOG:
+                if self.src["state"]=="LOCKED":
+                    self.board("ZERO_MASTER")
             elif words[0]=="START":
                 self.op=words[1]
                 self.pending_at=now
@@ -3020,7 +3088,8 @@ class InternetRobotThread(IoThread):
                permitted=bool(self.permit and source and source["state"]=="LOCKED"),
                netSource=bool(source and source["state"]=="LOCKED"))
         if source:
-            for key in ("zero","valid","raw","gripperScale","encoderZero","encoderGains","encoderDirections"):
+            for key in ("zero","valid","raw","gripperScale","encoderZero","encoderGains","encoderDirections",
+                        "masterZero","masterZeroRevision"):
                 if key in source:d[key]=source[key]
         if g:
             d.update(can=g[7],err=g[8],slave=g[9],pwm=g[10],armed=g[11],slaveReason=g[12],
@@ -3170,6 +3239,9 @@ class CanDemoUart:
         self.source = "MANUAL"
         self.angles = [0]*8
         self.gripper_scale = 1.0
+        self.master_zero_at = None
+        self.master_zero_revision = 0
+        self.master_zero_state = 0
         self.recording = False
         self.record_seq = 0
         self.record_last = 0.0
@@ -3188,10 +3260,17 @@ class CanDemoUart:
             self.record_seq += 1
         if time.monotonic()-self.last >= .1:
             self.last = time.monotonic(); self.t += 100
+            zero = 0 if self.master_zero_state == 4 else 50
+            if self.master_zero_at is not None:
+                zero = min(50, int((current-self.master_zero_at)*50))
+                if zero == 50:
+                    self.master_zero_state = 2
+                    self.master_zero_at = None
             d = dict(v=1, kind="state", boot=1234, epoch=self.epoch, t=self.t, ack=self.ack,
                      reply="OK", why="NONE" if self.running else "BOOT", source=self.source,
                      state="RUNNING" if self.running else "RECORDING" if self.recording else "LOCKED", can=1, err=0, slave=1, pwm=1,
-                     armed=int(self.running), slaveReason=0, zero=50, home=0, anglesFresh=1,
+                     armed=int(self.running), slaveReason=0, zero=zero, home=0, anglesFresh=1,
+                     masterZero=self.master_zero_state, masterZeroRevision=self.master_zero_revision,
                      valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale,
                      trajectoryVersion=1, slaveTrack=1, recording=int(self.recording), recordDrops=0,
                      playbackReady=int(self.source == "PLAYBACK" and self.first_play_target))
@@ -3206,6 +3285,9 @@ class CanDemoUart:
         if frame.startswith(b"!"):
             self.running = False; self.epoch += 1
             self.recording = False
+            if self.master_zero_at is not None:
+                self.master_zero_at = None
+                self.master_zero_state = 4
         else:
             text = frame[1:-4].decode().split()
             self.ack = int(text[3])
@@ -3217,6 +3299,10 @@ class CanDemoUart:
                 self.angles = list(map(int, text[5:13]))
             elif text[4] == "GRIP_SCALE":
                 self.gripper_scale = float(text[5])
+            elif text[4] == "ZERO_MASTER" and not self.running and not self.recording:
+                self.master_zero_at = time.monotonic()
+                self.master_zero_state = 1
+                self.master_zero_revision += 1
             elif text[4] == "TRACK":
                 self.angles = list(map(int, text[5:13])); self.first_play_target = True
         return len(frame)
@@ -3311,6 +3397,16 @@ class CanWindow(QMainWindow):
         self.stop_button.setMinimumHeight(54)
         self.stop_button.setStyleSheet("background:#ce3346;color:white;font-size:20px;font-weight:bold;padding:12px")
         for w in (self.mode, self.start_button, self.stop_button): control.addWidget(w)
+        zero_row = QHBoxLayout()
+        layout.addLayout(zero_row)
+        self.master_zero_button = QPushButton("Lấy lại mốc master")
+        self.master_zero_button.setEnabled(False)
+        self.master_zero_button.setToolTip("Đặt tay master ở tư thế HOME, bấm nút rồi giữ yên tới khi đủ 50 mẫu.")
+        self.master_zero_button.clicked.connect(self.zero_master)
+        self.master_zero_label = QLabel("Chờ dữ liệu master")
+        self.master_zero_label.setWordWrap(True)
+        zero_row.addWidget(self.master_zero_button)
+        zero_row.addWidget(self.master_zero_label, 1)
         self.status = QLabel("Chưa có dữ liệu UART101"); self.status.setWordWrap(True); layout.addWidget(self.status)
         self.cause = QLabel("Nguyên nhân dừng đầu tiên: —"); self.cause.setWordWrap(True); layout.addWidget(self.cause)
         split = QSplitter(Qt.Horizontal); layout.addWidget(split, 1)
@@ -3596,6 +3692,10 @@ class CanWindow(QMainWindow):
         else:
             self.log("Chưa thể START: kiểm tra dữ liệu mới, CAN, PWM, trạng thái khóa; chế độ encoder cần zero 50/50")
 
+    def zero_master(self):
+        if self.net_role.currentData() != "slave" and self.session.request_master_zero():
+            self.log("Đã yêu cầu lấy lại mốc. Giữ tay master yên ở HOME.")
+
     def stop_robot(self):
         self.debounce.stop(); self.requested_scale = None
         if isinstance(self.serial_worker,InternetRobotThread):
@@ -3661,11 +3761,17 @@ class CanWindow(QMainWindow):
         if self.closing: return
         d, seen, lease, waiting = self.session.snapshot()
         fresh = d is not None and time.monotonic()-seen <= WATCHDOG
+        zero_ready, zero_busy, zero_label = self.session.master_zero_status()
+        slave_role = self.net_role.currentData() == "slave"
+        self.master_zero_button.setVisible(not slave_role)
+        self.master_zero_label.setVisible(not slave_role)
+        self.master_zero_button.setEnabled(zero_ready and not slave_role)
+        self.master_zero_label.setText(zero_label)
         scale_supported = bool(fresh and "gripperScale" in d)
         record_state, sample_count, record_duration, playing, trajectory_message = self.session.trajectory_snapshot()
         self.scale_button.setEnabled(scale_supported and record_state not in ("WAITING", "RECORDING") and not playing)
         library_busy = self.library_worker is not None
-        trajectory_ready = bool(fresh and d.get("trajectoryVersion") == 1)
+        trajectory_ready = bool(fresh and d.get("trajectoryVersion") == 1 and not zero_busy)
         self.record_button.setEnabled(bool(trajectory_ready and not lease and d["state"] == "LOCKED" and record_state != "DONE" and not library_busy and self.requested_scale is None))
         self.finish_record_button.setEnabled(record_state == "RECORDING" and sample_count >= 2)
         self.save_record_button.setEnabled(record_state == "DONE" and not library_busy)
@@ -3693,8 +3799,7 @@ class CanWindow(QMainWindow):
         self.connection_label.setText("● UART101 đang cập nhật" if fresh else "● Chưa có dữ liệu mới / mất kết nối")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
-        slave_role=self.net_role.currentData()=="slave"
-        self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not slave_role)); self.stop_button.setEnabled(self.session.online)
+        self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not zero_busy and not slave_role)); self.stop_button.setEnabled(self.session.online)
         if slave_role:
             self.record_button.setEnabled(False);self.play_button.setEnabled(False)
         elif self.net_role.currentData()=="master" and fresh:
@@ -3819,6 +3924,12 @@ def setup_can_smoke(window):
         if not d or not window.viewer_ready or not window.frame_time: return
         if phase == 0:
             if window.demo.writes:
+                window.exit_code = 1; timer.stop(); window.close(); return
+            if not window.master_zero_button.isEnabled():
+                return
+            window.master_zero_button.click(); phase = 9
+        elif phase == 9 and d.get("masterZero") == 2:
+            if d["zero"] != 50 or len(window.demo.writes) != 1 or b" ZERO_MASTER*" not in window.demo.writes[0]:
                 window.exit_code = 1; timer.stop(); window.close(); return
             window.mode.setCurrentIndex(1); window.start_robot(); phase = 1
         elif phase == 1 and d["state"] == "RUNNING" and not waiting:

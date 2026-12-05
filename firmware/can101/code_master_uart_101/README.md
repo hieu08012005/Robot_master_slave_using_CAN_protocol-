@@ -1,5 +1,13 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+## Lấy lại mốc master qua app — 05/12/2026
+
+Nút **Lấy lại mốc master** trên app gửi `@C boot epoch seq ZERO_MASTER*XX\n` qua UART 115200/8N1. `XX` là XOR các byte giữa `@` và `*`. Phải đúng phiên, seq mới, master đang khóa, slave chưa armed và dữ liệu 7 encoder tốt, mới. Trong lúc lấy mốc, master khóa START và giữ luồng dừng CAN hiện có. Chỉ ESP32 và app cần cập nhật. Chế độ Internet – Master cũng gửi trực tiếp lệnh này trên UART cục bộ của ESP32.
+
+ESP32 lấy 50 mẫu yên tại nhịp 20 ms, dùng cùng cách lấy trung bình quanh điểm cuộn 4095→0 như khi boot. Chiều, gain và scale kẹp đã đặt được giữ. STOP hủy lấy mốc đang chạy. Nếu chưa đủ mẫu ổn định sau 10 giây, firmware báo hết hạn và yêu cầu thử lại. Mốc mới lưu trong RAM.
+
+Khung trạng thái v1 thêm `masterZero` (`0` chờ lệnh, `1` đang lấy mẫu, `2` xong, `3` hết hạn, `4` đã hủy), và `masterZeroRevision` (`uint32`, tăng khi chấp nhận yêu cầu). Dùng `zero` hiện có để hiện tiến độ 0…50. App kiểm tra phiên và chờ revision đổi để xác nhận có nhận yêu cầu. Firmware cũ vẫn hiển thị trên app, nút lấy mốc chỉ bật khi khung trạng thái có trường hỗ trợ.
+
 ## Chẩn đoán slave RX và sửa đọc CAN — 28/11/2026
 
 Nạp lại cả master và Uno từ repo này để có bản sửa RX rollover; xem [phân tích/log slave](../code_slave_101/README.md). Khi RXB1 còn mảnh cũ và RXB0 nhận thêm mảnh mới, wrapper cũ ưu tiên RXB0 có thể đảo thứ tự. Wrapper mới giữ ưu tiên cho mảnh RXB1 đang chờ. Đã tái hiện và kiểm tra với driver MCP2515 thật + mô hình SPI, chưa kiểm chứng trên robot thật.

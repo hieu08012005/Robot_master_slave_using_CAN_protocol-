@@ -42,6 +42,9 @@ uint8_t canError=0,angleSeq=0;
 int8_t angles[8]={},partialAngles[8]={};
 uint32_t bootID=0,epoch=1,lastSeq=0,ackSeq=0,pcAt=0,poseAt=0,bootAt=0,sampleAt=0,telemetryAt=0,anglesAt=0,homeAt=0,startAt=0;
 const char *reply="IDLE";
+enum MasterZeroState { ZERO_IDLE, ZERO_SAMPLING, ZERO_DONE, ZERO_TIMEOUT, ZERO_CANCELED };
+MasterZeroState masterZeroState=ZERO_IDLE;
+uint32_t masterZeroAt=0, masterZeroRevision=0;
 char firstCause[48]="BOOT";
 char input[152];uint8_t inputLen=0;bool overflow=false;
 bool motionActive(){return linkState.mode!=TEST_LOCKED;}
@@ -61,6 +64,11 @@ const char *sourceName(){
 }
 void trip(const char *cause,bool explicitStop=false){
     bool wasRecording=recording();
+    if(masterZeroState==ZERO_SAMPLING && explicitStop){
+        encoder.mode=MASTER_FAULT;
+        encoder.count=0;
+        masterZeroState=ZERO_CANCELED;
+    }
     if(active() || explicitStop){
         snprintf(firstCause,sizeof(firstCause),"%s",cause);
         epoch++;seqSeen=false;homing=false;homeTiming=false;
@@ -85,6 +93,8 @@ void sendState(uint32_t now){
     s+=",\"slave\":";s+=(linkState.has_status && now-linkState.status_at<500U)?1:0;
     s+=",\"pwm\":";s+=linkState.pwm_ok?1:0;s+=",\"armed\":";s+=linkState.slave_armed?1:0;
     s+=",\"slaveReason\":";s+=linkState.slave_reason;s+=",\"zero\":";s+=encoder.count;
+    s+=",\"masterZero\":";s+=(unsigned)masterZeroState;
+    s+=",\"masterZeroRevision\":";s+=masterZeroRevision;
     s+=",\"gripperScale\":";s+=encoder.gripper_scale;
     s+=",\"encoderDirections\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderDirections[i];}s+=']';
     s+=",\"encoderGains\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderGains[i];}s+=']';
@@ -108,6 +118,19 @@ void sendState(uint32_t now){
 void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootID || c.epoch!=epoch || (seqSeen && !pc_newer(c.seq,lastSeq)))return;
     seqSeen=true;lastSeq=c.seq;ackSeq=c.seq;reply="REJECTED";
+    if(c.op==PC_ZERO_MASTER){
+        if(active() || masterZeroState==ZERO_SAMPLING || !sensorsOK || !encoder.sampled ||
+           now-encoder.last_sample>100U || !healthy() || linkState.slave_armed)return;
+        const float gripperScale=encoder.gripper_scale;
+        master_init(&encoder);
+        master_set_gripper_scale(&encoder,gripperScale);
+        masterZeroState=ZERO_SAMPLING;
+        masterZeroAt=now;
+        masterZeroRevision++;
+        reply="OK";
+        return;
+    }
+    if(masterZeroState==ZERO_SAMPLING && c.op==PC_START)return;
     if(c.op==PC_HB){if(active()){pcAt=now;reply="OK";}return;}
     if(c.op==PC_GRIP_SCALE){
         // In SOURCE the PC knows whether samples are being recorded or followed live.
@@ -247,6 +270,14 @@ void loop(){
         if(recording() && encoder.mode==MASTER_RUN)sendRecordSample(millis());
     }
     now=millis();
+    if(masterZeroState==ZERO_SAMPLING){
+        if(encoder.mode==MASTER_RUN)masterZeroState=ZERO_DONE;
+        else if(now-masterZeroAt>=10000U){
+            encoder.mode=MASTER_FAULT;
+            encoder.count=0;
+            masterZeroState=ZERO_TIMEOUT;
+        }
+    }
     if(motionActive() && !linkState.slave_armed && now-startAt>1000U)trip("SLAVE_START_TIMEOUT");
     if(recordHold && source!=PC_SOURCE && (!linkState.has_status || now-linkState.status_at>500U))trip("SLAVE_STATUS_TIMEOUT");
     if(active() && homing && linkState.mode==TEST_RUNNING){

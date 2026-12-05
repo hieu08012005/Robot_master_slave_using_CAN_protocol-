@@ -77,6 +77,30 @@ class CanProtocolTests(unittest.TestCase):
                 r.can_decode(r.can_frame(json.dumps(state(gripperScale=value))))
         self.assertFalse(self.session().set_gripper_scale(3, 1.1))
 
+    def test_master_zero_is_explicit_locked_and_confirmed_without_motion(self):
+        s = self.session()
+        self.assertFalse(s.request_master_zero(1.1))
+        s.update(state(t=200, masterZero=0, masterZeroRevision=0), 1.1)
+        self.assertTrue(s.request_master_zero(1.2))
+        self.assertFalse(s.start("AUTO", 1.2))
+        commands = s.commands(1.2)[1]
+        self.assertEqual(commands, [r.can_frame("C 123 1 1 ZERO_MASTER")])
+        self.assertFalse(s.lease)
+        s.update(state(t=300, masterZero=1, masterZeroRevision=1, zero=12), 1.3)
+        self.assertFalse(s.start("AUTO", 1.4))
+        self.assertFalse(s.request_master_zero(1.4))
+        self.assertEqual(s.commands(1.4)[1], [])
+        s.update(state(t=400, masterZero=2, masterZeroRevision=1), 2.3)
+        self.assertTrue(s.master_zero_status(2.4)[0])
+        self.assertEqual(s.commands(2.4)[1], [])
+        self.assertTrue(s.request_master_zero(2.4))
+        s.stop()
+        self.assertEqual(s.commands(2.4)[1], [b"!\n"])
+        s.connect(False); s.connect(True)
+        self.assertEqual(s.commands(2.5)[1], [])
+        with self.assertRaises(ValueError):
+            r.can_decode(r.can_frame(json.dumps(state(masterZero=1))))
+
     def test_scale_latest_mailbox_and_start_remains_explicit(self):
         s = self.session(); s.update(state(t=200, gripperScale=1), 1.1)
         self.assertTrue(s.set_gripper_scale(2, 1.2))

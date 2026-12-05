@@ -21,6 +21,7 @@ class Board:
         self.online=True
         self.scale=1
         self.ready=False
+        self.zero_revision=0
 
     @property
     def in_waiting(self):
@@ -34,6 +35,7 @@ class Board:
                 self.buf.extend(r.can_frame("G1 "+" ".join(map(str,values))))
             else:
                 d=state(t=self.count,epoch=self.ep,encoderSourceV1=1,gripperScale=self.scale,
+                        masterZero=2 if self.zero_revision else 0,masterZeroRevision=self.zero_revision,
                         state="RECORDING" if self.op else "LOCKED",source="SOURCE" if self.op else "ENCODER")
                 self.buf.extend(r.can_frame(json.dumps(d)))
                 if self.op:
@@ -56,6 +58,7 @@ class Board:
             if parts[4] in ("MOVE","TRACK"):
                 self.q=list(map(int,parts[5:13]));self.ready=parts[4]=="TRACK"
             if parts[4]=="GRIP_SCALE":self.scale=float(parts[5])
+            if parts[4]=="ZERO_MASTER" and not self.op:self.zero_revision+=1
         return len(data)
 
     def close(self):pass
@@ -109,6 +112,15 @@ class InternetTests(unittest.TestCase):
         self.until(lambda:self.app.trajectory_snapshot()[1]>=5)
         self.assertFalse(any(b"START " in w for w in self.gateway.writes))
         self.assertTrue(self.app.finish_recording())
+
+    def test_zero_master_stays_on_master_uart(self):
+        self.until(lambda:self.app.master_zero_status()[0])
+        self.assertTrue(self.app.request_master_zero())
+        self.until(lambda:self.app.data.get("masterZero") == 2)
+        self.assertEqual(len(self.esp.writes), 1)
+        self.assertIn(b" ZERO_MASTER*", self.esp.writes[0])
+        self.assertFalse(self.app.lease)
+        self.assertEqual(self.gateway.writes, [])
 
     def test_hold_without_grant_and_playback(self):
         self.assertTrue(self.app.start_recording(False))
