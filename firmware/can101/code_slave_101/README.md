@@ -1,4 +1,6 @@
-# Slave 101 — Uno nhận góc CAN, không cần nút ARM
+# Slave 101 — Uno nhận góc CAN, có nút CHO PHÉP
+
+**Bản có nút vật lý.** Đấu D3 qua nút dừng khẩn NC có chốt và D4 qua nút CHO PHÉP NO về GND Uno. Uno chỉ nhận lệnh chạy sau khi bấm D4 và có heartbeat cùng phiên + MOVE hợp lệ. Nút D4 cấp quyền, còn START thực hiện trên master/app. STOP, lỗi và watchdog thu hồi quyền. Khi dừng, Uno giữ lệnh PWM cuối. Các mặc định D3/D4 ở phần lịch sử bên dưới thuộc phiên bản cũ. [Sơ đồ và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
 
 ## Khóa reason4, EFLG00 và thứ tự RX — 28/11/2026
 

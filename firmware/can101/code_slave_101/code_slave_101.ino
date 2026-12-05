@@ -6,11 +6,17 @@
 #include "can_io.h"
 #include "slave_state.h"
 #include "slave_config.h"
+#include "momentary_button.h"
 
 #define CAN_CS 10
 RobotCAN canbus(CAN_CS);
 Adafruit_PWMServoDriver pwm(0x40);
 slave_state_t state;
+MomentaryButton permitButton;
+bool localPermit=false, localEstop=false;
+uint32_t contactClosedAt=0, buttonsAt=0;
+uint8_t lastButtonFlags=0xff;
+uint16_t lastButtonToken=0;
 assembly_t assembly;
 bool canOK=false,pwmOK=false;
 uint32_t statusAt=0,telemetryAt=0,canDiagnosticAt=0;
@@ -86,6 +92,7 @@ void cancelPendingPWM(){
     }
 }
 void saveLock(){
+    localPermit=false;
     cancelPendingPWM();
     lockLogReason=state.reason;lockLogToken=state.token;lockLogErrors=lastCanErrors;lockLogPending=true;
     if(state.reason==LOCK_CAN){
@@ -96,10 +103,41 @@ void saveLock(){
     EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();
 }
 void stopRobot(uint8_t why){
+    const bool revokeUnusedPermit=localPermit && !state.armed;
+    localPermit=false;
     if(slave_lock(&state,why))saveLock();
+    else if(revokeUnusedPermit){state.token++;saveLock();}
     else cancelPendingPWM();
     state.heartbeat_seen=false; // A STOP received while already locked also revokes readiness.
     assembly_reset(&assembly);
+}
+
+void serviceButtons(uint32_t now){
+    const bool pressed=permitButton.pressed(digitalRead(PERMIT_PIN)==LOW,now);
+    if(!stopContactOK()){
+        contactClosedAt=now;
+        if(!localEstop || state.armed)stopRobot(LOCK_STOP);
+        localEstop=true;
+        return;
+    }
+    if(now-contactClosedAt<30U)return;
+    localEstop=false;
+    if(pressed && !state.armed && canOK && pwmOK && !lastCanErrors){
+        state.heartbeat_seen=false;
+        assembly_reset(&assembly);
+        localPermit=true;
+    }
+}
+
+void sendButtons(uint32_t now){
+    const uint8_t flags=(localEstop?BUTTON_ESTOP:0) | (localPermit?BUTTON_PERMIT:0);
+    if(flags==lastButtonFlags && state.token==lastButtonToken && now-buttonsAt<100U)return;
+    const uint8_t data[]={PROTOCOL_VERSION,(uint8_t)state.token,(uint8_t)(state.token>>8),flags};
+    if(canbus.send(CAN_BUTTONS,data,sizeof(data))){
+        buttonsAt=now;
+        lastButtonFlags=flags;
+        lastButtonToken=state.token;
+    }
 }
 void sendAngles(uint32_t now){
     if(telemetryPhase==0){
@@ -124,6 +162,8 @@ void setup(){
 #if USE_PHYSICAL_STOP
     pinMode(STOP_PIN,INPUT_PULLUP);
 #endif
+    pinMode(PERMIT_PIN,INPUT_PULLUP);
+    contactClosedAt=millis();
     Serial.begin(115200);
     uint16_t token;EEPROM.get(0,token);token++;EEPROM.put(0,token);
     slave_init(&state,token);assembly_reset(&assembly);
@@ -141,14 +181,14 @@ void setup(){
     if(!canOK)printCanDiagnostic();
     else Serial.println(F("[CAN DIAG] stage=OK"));
     // HOME is loaded; PWM stays disabled until a valid CAN pose is accepted.
-    Serial.println(F("SLAVE101 CAN125K/8MHz AUTO-CAN. No ARM button. Fresh HB + valid MOVE enables motion."));
+    Serial.println(F("SLAVE101 CAN125K/8MHz. D4 PERMIT then fresh START required."));
     Serial.print(F("[STOP INPUT] D3 enabled="));Serial.println(USE_PHYSICAL_STOP);
     wdt_enable(WDTO_1S);
 }
 void loop(){
     uint32_t now=millis();
     if(!canOK && (uint32_t)(now-canDiagnosticAt)>=2000U)printCanDiagnostic();
-    if(!stopContactOK())stopRobot(LOCK_STOP);
+    serviceButtons(now);
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
     lastCanErrors=errors;
@@ -158,8 +198,12 @@ void loop(){
     can_frame f;
     for(uint8_t k=0;canOK && k<12 && canbus.receive(f);k++){
         if(f.can_id & (CAN_EFF_FLAG|CAN_RTR_FLAG|CAN_ERR_FLAG))continue;
-        if(f.can_id==CAN_STOP && f.can_dlc==2 && f.data[0]==0xE5 && f.data[1]==0x7A)stopRobot(LOCK_STOP);
-        else if(f.can_id==CAN_HEARTBEAT && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION)
+        if(f.can_id==CAN_STOP && (f.can_dlc==2 || (f.can_dlc==3 && f.data[2]==STOP_REVOKE)) &&
+           f.data[0]==0xE5 && f.data[1]==0x7A){
+            const bool idleStop=f.can_dlc==2 && !state.armed && !state.heartbeat_seen;
+            if(!idleStop)stopRobot(LOCK_STOP);
+        }
+        else if(localPermit && stopContactOK() && f.can_id==CAN_HEARTBEAT && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION)
             slave_heartbeat(&state,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],now);
         else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK){
             pose_t p;int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
@@ -170,7 +214,7 @@ void loop(){
             }
             else if(result==1){
                 bool wasArmed=state.armed;
-                bool hardware=pwmOK && canOK && !errors && stopContactOK();
+                bool hardware=localPermit && pwmOK && canOK && !errors && stopContactOK();
                 bool accepted=f.can_id==CAN_TRACK?slave_accept_track(&state,&p,hardware,now):slave_accept_pose(&state,&p,hardware,now);
                 if(accepted){
                     lastMoveSequence=assembly.sequence;
@@ -179,6 +223,7 @@ void loop(){
             }
         }
     }
+    if(!stopContactOK())serviceButtons(millis());
     pendingPWM|=slave_step(&state,millis());
     // Service CAN/STOP/watchdog again between I2C transactions. A MOVE arrives
     // in1ms fragments; the MCP2515 has only two receive buffers.
@@ -201,6 +246,7 @@ void loop(){
         uint8_t capability[4]={PROTOCOL_VERSION,(uint8_t)state.token,(uint8_t)(state.token>>8),1};
         if(canbus.send(CAN_CAPABILITIES,capability,4))capabilityAt=now;
     }
+    if(canOK)sendButtons(now);
     if(canOK && rxDiagnosticPending && canbus.send(CAN_RX_DIAGNOSTIC,rxDiagnostic,8))rxDiagnosticPending=false;
     // Emit a compact first-lock snapshot only when it fits the UART TX buffer.
     if(lockLogPending && Serial.availableForWrite()>=48){

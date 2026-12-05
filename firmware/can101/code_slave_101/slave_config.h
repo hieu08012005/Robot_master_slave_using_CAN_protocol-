@@ -1,9 +1,9 @@
 #ifndef SLAVE_CONFIG_H
 #define SLAVE_CONFIG_H
-// Default requested mode: no external ARM/STOP button is required.
-// Set to 1 only if a normally-closed STOP contact is wired D3 -> GND.
-#define USE_PHYSICAL_STOP 0
+// D3: normally closed emergency contact. D4: momentary NO permit.
+#define USE_PHYSICAL_STOP 1
 #define STOP_PIN 3
+#define PERMIT_PIN 4
 #define PWM_OE 5
 // Nominal milliseconds per degree before applying the S-curve speed scale.
 #define SLAVE_MIN_STEP_MS 20U

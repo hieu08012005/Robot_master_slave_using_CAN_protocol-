@@ -1,5 +1,25 @@
 # App laptop → UART → ESP32-S3 → CAN → Uno
 
+## Nút vật lý trên master và slave
+
+Mở EXE mới `dist/PhysicalButtons/Robot6DOF.exe` và nạp [ESP32-S3 UART101](firmware/can101/code_master_uart_101/code_master_uart_101.ino), [Uno B](firmware/can101/code_slave_101/code_slave_101.ino). Chế độ Internet cần nạp thêm [Nano A](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) và mở EXE mới trên cả hai máy.
+
+| Board | Nút | Đấu tiếp điểm khô từ chân tới GND của board |
+|---|---|---|
+| ESP32-S3 | START | GPIO4, NO (thường hở) |
+| ESP32-S3 | STOP | GPIO5, NC (thường đóng) |
+| ESP32-S3 | DỪNG KHẨN | GPIO6, NC có chốt |
+| Uno B | DỪNG KHẨN | D3, NC có chốt |
+| Uno B | CHO PHÉP | D4, NO (thường hở) |
+
+Các chân dùng điện trở kéo lên nội. Đấu công tắc về GND của chính board đọc nút. Với tiếp điểm NC, dây hở được xử lý như nhấn dừng. D5 trên **Uno** vẫn là OE của PCA9685.
+
+Kết nối app, chọn chế độ chạy, kiểm tra HOME và dữ liệu CAN. Trong chế độ Internet, chờ hai laptop thấy nhau trước khi cấp quyền. Bấm **CHO PHÉP** trên Uno, chờ app hiện **Slave đã cho phép**, rồi bấm **START** trên master hoặc trong app. START vật lý dùng chế độ đang chọn trong app và cần app hoạt động để duy trì heartbeat. Thao tác CHO PHÉP đứng riêng sẽ giữ PWM khóa khi boot. Sau STOP, lỗi hoặc watchdog, nhả công tắc dừng, bấm lại **CHO PHÉP**, rồi bấm **START** mới. Không giữ nút để tự chạy lại.
+
+Dừng khẩn ở Uno khóa chuyển động ngay trong firmware của Uno, kể cả khi mất CAN. Dừng khẩn ở ESP32 khóa master và truyền yêu cầu dừng tới slave qua CAN cục bộ hoặc qua hai app ở chế độ Internet. Các nút này dừng cập nhật chuyển động và giữ lệnh PWM cuối. Nếu cần chức năng dừng khẩn cắt công suất độc lập, nhờ người hướng dẫn thiết kế mạch theo tải và kiểm tra nguy cơ tay rơi khi mất mô-men giữ. Thử trạng thái nút và dây NC trước với nguồn công suất servo đã ngắt.
+
+Các mục lịch sử bên dưới mô tả firmware trước khi thêm nút. Với firmware mới, thao tác CHO PHÉP ở D4 là bắt buộc để chạy.
+
 ## Lấy lại mốc master từ app — 05/12/2026
 
 1. Nạp [firmware UART101 mới cho ESP32-S3](firmware/can101/code_master_uart_101/code_master_uart_101.ino) và mở EXE mới. Dùng chế độ **Cục bộ** hoặc **Internet – Master** trên máy cắm ESP32.

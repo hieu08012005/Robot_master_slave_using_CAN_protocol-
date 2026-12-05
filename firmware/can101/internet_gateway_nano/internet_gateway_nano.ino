@@ -5,10 +5,14 @@
 #include "can_io.h"
 #include "pc_protocol.h"
 #include "test_master.h"
+#include "test_config.h"
+#include "slave_buttons.h"
 
 constexpr uint8_t CAN_CS_PIN = 10;  // Nano D10. SPI uses D11 MOSI, D12 MISO, D13 SCK.
 RobotCAN bus(CAN_CS_PIN);
 test_master_t link;
+SlaveButtons slaveButtons;
+bool revokePending=false;
 pose_t goal;
 uint32_t bootId, epoch=1, seq, hbAt, goalAt, startAt, homeAt, anglesAt, capAt, statusAt;
 uint16_t capToken, packetId;
@@ -26,6 +30,8 @@ bool moving(){return link.mode!=TEST_LOCKED;}
 bool capable(uint32_t now){return cap && capToken==link.token && now-capAt<1500;}
 bool freshAngles(uint32_t now){return haveAngles && now-anglesAt<300;}
 void halt(uint8_t reason){
+    revokePending=true;
+    link.stop_at=millis()-TEST_STOP_MS;
     test_master_stop(&link,TEST_USER_STOP);
     if(canOK)bus.abortMotion();
     epoch++;seenSeq=false;why=reason;
@@ -36,6 +42,7 @@ void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootId || c.epoch!=epoch || (seenSeq && !pc_newer(c.seq,seq)))return;
     seq=c.seq;seenSeq=true;
     if(c.op==PC_START && !moving() && canOK && !errors && c.mode!=PC_RECORD_HOLD){
+        if(revokePending || !slaveButtons.permitted(link.has_status,link.token,now))return;
         if(c.mode==PC_PLAYBACK && !capable(now))return;
         if(!test_master_start(&link,now))return;
         mode=c.mode;why=0;home=true;homeHeld=firstGoal=trackReady=false;
@@ -69,6 +76,8 @@ void receiveCAN(uint32_t now){
             if(!test_master_status(&link,f.data,now))continue;
             if(old!=link.token){half=haveAngles=cap=false;}
             if(was && !moving())halt(old!=link.token?4:5);
+        }else if(f.can_id==CAN_BUTTONS && f.can_dlc==4){
+            slaveButtons.receive(f.data,now);
         }else if(f.can_id==CAN_CAPABILITIES && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION){
             cap=f.data[3]&1;capAt=now;capToken=word(f.data[2],f.data[1]);
         }else if(f.can_id==CAN_RX_DIAGNOSTIC && f.can_dlc==8 && f.data[0]==PROTOCOL_VERSION){
@@ -87,6 +96,7 @@ void receiveCAN(uint32_t now){
 }
 void control(uint32_t now){
     if(!moving())return;
+    if(!slaveButtons.permitted(link.has_status,link.token,now)){halt(7);return;}
     if(now-hbAt>=500 || (!home && mode!=PC_AUTO && now-goalAt>=500)){halt(2);return;}
     if(errors || (mode==PC_PLAYBACK && !capable(now))){halt(5);return;}
     if(home && now-startAt>=15000){halt(3);return;}
@@ -117,10 +127,12 @@ void publish(uint32_t now){
             diagnosticPending=false;
         }else{
             statusAt=now;
-            length=snprintf_P(output,sizeof(output),PSTR("@G1 %lu %lu %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %d %d %d %d %d %d"),
+            const bool fresh=slaveButtons.fresh(link.has_status,link.token,now);
+            length=snprintf_P(output,sizeof(output),PSTR("@G1 %lu %lu %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %d %d %d %d %d %d %u %u"),
               (unsigned long)bootId,(unsigned long)epoch,(unsigned long)now,link.mode,home,trackReady,link.token,canOK,errors|link.slave_error,
               link.has_status && now-link.status_at<500,link.pwm_ok,link.slave_armed,link.slave_reason,
-              capable(now),freshAngles(now),why,mode,angles[0],angles[1],angles[2],angles[3],angles[4],angles[5],angles[6],angles[7]);
+              capable(now),freshAngles(now),why,mode,angles[0],angles[1],angles[2],angles[3],angles[4],angles[5],angles[6],angles[7],
+              (unsigned)fresh,fresh?(unsigned)slaveButtons.flags:0U);
         }
         if(length>0 && length<(int)sizeof(output)-5){
             uint8_t crc=0;for(int i=1;i<length;i++)crc^=output[i];
@@ -153,7 +165,12 @@ void loop(){
     if(canOK && have){
         if(f.kind==TEST_SEND_FRAGMENT && link.packet_index==0)packetId=trackReady?CAN_TRACK:CAN_MOVE;
         uint16_t id=f.kind==TEST_SEND_FRAGMENT?packetId:f.id;
-        if(bus.send(id,f.data,f.length,f.kind==TEST_SEND_STOP))test_master_sent(&link,&f,now);
+        const bool revoke=f.kind==TEST_SEND_STOP && revokePending;
+        if(revoke)f.data[2]=STOP_REVOKE;
+        if(bus.send(id,f.data,revoke?3:f.length,f.kind==TEST_SEND_STOP)){
+            if(revoke){revokePending=false;slaveButtons.seen=false;}
+            test_master_sent(&link,&f,now);
+        }
     }
     publish(now);wdt_reset();
 }

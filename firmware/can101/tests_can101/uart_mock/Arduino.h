@@ -10,6 +10,12 @@
 #define CONFIG_IDF_TARGET_ESP32S3 1
 #define ARDUINO_USB_CDC_ON_BOOT 0
 #define SERIAL_8N1 0
+#define LOW 0
+#define HIGH 1
+#define INPUT_PULLUP 2
+inline int mockPins[7]={LOW,LOW,LOW,LOW,HIGH,LOW,LOW};
+inline int digitalRead(int pin){return mockPins[pin];}
+inline void pinMode(int,int){}
 extern uint32_t mockTime;
 inline uint32_t millis(){return mockTime;}
 inline void delay(unsigned ms){mockTime+=ms;}

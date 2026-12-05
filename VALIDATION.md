@@ -1,5 +1,12 @@
 # Kết quả kiểm chứng
 
+## Nút vật lý master/slave
+
+- 52 kiểm thử app đạt. Kiểm tra một cạnh START mới, quyền slave bắt buộc, mở lại COM lấy số đếm làm mốc và dừng khẩn từ master qua hai đầu UDP loopback.
+- `run_tests.py` và `run_pc_uart_tests.py` đạt. Các sketch thật với GPIO/CAN/PWM giả lập kiểm tra chân NC hở, D4 phải nhả rồi bấm lại, STOP thu hồi quyền chưa dùng, Uno khóa tại chỗ dù CAN mất, Nano từ chối START trước khi nhận quyền và ESP32 chặn START khi đang dừng khẩn.
+- Arduino CLI compile đạt trên ESP32-S3 (298365 byte flash / 19688 RAM tĩnh), Uno (17250 / 893), Nano Classic ATmega328P (14662 / 911). Chưa đo hoặc nạp lên robot thật.
+- Giao diện source và EXE mới `dist/PhysicalButtons/Robot6DOF.exe` nhận cạnh START giả lập và hiển thị trạng thái nút. Các kiểm tra EXE MOVE với loopback UART/WebGL, GUI mạng cũ, local Master/Slave và từ chối cổng UDP bị chiếm đều đạt.
+
 ## 05/12/2026 — lấy lại mốc master từ app
 
 - 50 kiểm thử Python đạt, gồm khung UART, không phát lệnh khi chỉ kết nối, khóa START trong lúc lấy mốc, hủy lệnh chờ khi STOP và gửi `ZERO_MASTER` tới đúng ESP32 trong chế độ Internet – Master qua hai đầu UDP mô phỏng.

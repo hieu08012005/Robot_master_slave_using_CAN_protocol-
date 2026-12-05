@@ -101,6 +101,24 @@ class CanProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.can_decode(r.can_frame(json.dumps(state(masterZero=1))))
 
+    def test_physical_start_is_a_fresh_edge_and_requires_permission(self):
+        s = self.session()
+        buttons = dict(masterStartCount=3, masterStopCount=0, masterStop=0, masterEstop=0,
+                       slaveEstop=0, slavePermit=0, slaveButtonsFresh=1)
+        initial = r.can_decode(r.can_frame(json.dumps(state(t=200, buttons=buttons))))
+        s.update(initial, 1.1)
+        self.assertFalse(s.take_physical_start(1.1))
+        s.update(state(t=300, buttons=dict(buttons, masterStartCount=4)), 1.2)
+        self.assertTrue(s.take_physical_start(1.21))
+        self.assertFalse(s.start("AUTO", 1.21))
+        s.update(state(t=400, buttons=dict(buttons, masterStartCount=5, slavePermit=1)), 1.3)
+        self.assertTrue(s.take_physical_start(1.32))
+        self.assertFalse(s.take_physical_start(1.33))
+        self.assertTrue(s.start("AUTO", 1.34))
+        s.connect(False); s.connect(True)
+        s.update(state(t=500, buttons=dict(buttons, masterStartCount=9)), 1.5)
+        self.assertFalse(s.take_physical_start(1.5))
+
     def test_scale_latest_mailbox_and_start_remains_explicit(self):
         s = self.session(); s.update(state(t=200, gripperScale=1), 1.1)
         self.assertTrue(s.set_gripper_scale(2, 1.2))

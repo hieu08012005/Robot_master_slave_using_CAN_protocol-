@@ -24,6 +24,41 @@ static void injectStop(){
     mockOnWrite=nullptr;
 }
 
+static void verifyPanel(){
+    loop();mockTime+=50;loop();
+    assert(!localPermit && !state.heartbeat_seen);
+    canbus.rx.push_back({CAN_HEARTBEAT,4,{1,(uint8_t)state.token,(uint8_t)(state.token>>8),0}});
+    loop();assert(!state.heartbeat_seen);
+    mockPins[PERMIT_PIN]=LOW;loop();mockTime+=31;loop();
+    assert(localPermit && !state.armed && mockOE==HIGH);
+    injectStop();loop();assert(localPermit);
+    uint16_t token=state.token;
+    canbus.rx.push_back({CAN_STOP,3,{0xe5,0x7a,STOP_REVOKE}});
+    loop();assert(!localPermit && state.token!=token);
+    mockTime+=100;loop();assert(!localPermit); // A held button cannot re-grant.
+    mockPins[PERMIT_PIN]=HIGH;loop();mockTime+=31;loop();
+    mockPins[PERMIT_PIN]=LOW;loop();mockTime+=31;loop();assert(localPermit);
+    const pose_t target={{10,0,0,0,0,0,0,0},40};
+    uint8_t wire[WIRE_CAP];
+    const size_t length=pose_packet(&target,wire);
+    assert(length);
+    const uint8_t low=(uint8_t)state.token, high=(uint8_t)(state.token>>8);
+    canbus.rx.push_back({CAN_HEARTBEAT,4,{1,low,high,0}});
+    for(size_t offset=0;offset<length;offset+=4){
+        const uint8_t count=(uint8_t)(length-offset>4 ? 4 : length-offset);
+        const uint8_t part=(uint8_t)((offset/4) | (offset+count==length ? 0x80 : 0));
+        can_frame fragment={CAN_MOVE,(uint8_t)(count+4),{low,high,1,part}};
+        memcpy(fragment.data+4,wire+offset,count);
+        canbus.rx.push_back(fragment);
+    }
+    loop();assert(state.armed && mockOE==LOW);
+    mockPins[STOP_PIN]=HIGH;canOK=false;
+    loop();assert(localEstop && !localPermit && !state.armed && !pendingPWM);
+    mockPins[STOP_PIN]=LOW;mockTime+=31;loop();
+    assert(!localEstop && !localPermit);
+    mockPins[PERMIT_PIN]=HIGH;canOK=true;loop();mockTime+=31;loop();
+}
+
 static void keepalive(){
     assert(slave_heartbeat(&state,state.token,(uint8_t)(state.hb_seq+1),mockTime));
     assert(slave_pose(&state,&state.target,mockTime));
@@ -88,6 +123,7 @@ int main(){
     setup();
     assert(Wire.clock==400000); // PWM library begin deliberately resets it.
     assert(mockOE==HIGH && !state.armed && mockWrites==8);
+    verifyPanel();
     coherentTelemetry();
     fragmentDiagnostics();
     unsigned writes=mockWrites;writeJoint(0);assert(mockWrites==writes);

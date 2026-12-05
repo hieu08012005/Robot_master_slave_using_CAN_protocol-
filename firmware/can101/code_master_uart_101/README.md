@@ -1,5 +1,13 @@
 # ESP32-S3 UART101 — không Wi-Fi
 
+## Nút vật lý
+
+[Sơ đồ chân và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave). GPIO4 đọc START NO, GPIO5 đọc STOP NC, GPIO6 đọc dừng khẩn NC. START báo sự kiện để app chạy chế độ đang chọn. STOP và dừng khẩn khóa trên ESP32 và hủy lệnh đang chờ.
+
+UART101 status v1 thêm object `buttons` gồm `masterStartCount`, `masterStopCount` (`uint32`), `masterStop`, `masterEstop`, `slaveEstop`, `slavePermit`, `slaveButtonsFresh` (0/1). App dùng bản tin đầu làm mốc bộ đếm; đọc nhấn START mới một lần. Master nhận nút Uno từ CAN `0x305` DLC4, `[version, tokenLow, tokenHigh, flags]`, bit0 là E-stop, bit1 là quyền chạy. Chỉ dùng trạng thái cùng token và mới dưới 500 ms. Master từ chối START chuyển động khi thiếu quyền. START SOURCE/ghi giữ yên dùng cho nguồn góc khi slave không cần chuyển động.
+
+CAN `0x080` vẫn dùng `E5 7A` để giữ trạng thái dừng định kỳ. Khung ba byte `E5 7A 01` thu hồi cả quyền CHO PHÉP chưa dùng. Khung này được ưu tiên khi STOP hoặc mất phiên đang chạy. Uno mới nhận cả hai dạng.
+
 ## Lấy lại mốc master qua app — 05/12/2026
 
 Nút **Lấy lại mốc master** trên app gửi `@C boot epoch seq ZERO_MASTER*XX\n` qua UART 115200/8N1. `XX` là XOR các byte giữa `@` và `*`. Phải đúng phiên, seq mới, master đang khóa, slave chưa armed và dữ liệu 7 encoder tốt, mới. Trong lúc lấy mốc, master khóa START và giữ luồng dừng CAN hiện có. Chỉ ESP32 và app cần cập nhật. Chế độ Internet – Master cũng gửi trực tiếp lệnh này trên UART cục bộ của ESP32.

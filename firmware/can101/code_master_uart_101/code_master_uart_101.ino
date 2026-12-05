@@ -8,6 +8,8 @@
 #include "master_control.h"
 #include "platform_esp32.h"
 #include "app_config.h"
+#include "momentary_button.h"
+#include "slave_buttons.h"
 #if !defined(CONFIG_IDF_TARGET_ESP32S3) || ARDUINO_USB_CDC_ON_BOOT
 #error "ESP32S3, USB CDC On Boot Disabled; use USB-UART (RX44 TX43)"
 #endif
@@ -42,6 +44,12 @@ uint8_t canError=0,angleSeq=0;
 int8_t angles[8]={},partialAngles[8]={};
 uint32_t bootID=0,epoch=1,lastSeq=0,ackSeq=0,pcAt=0,poseAt=0,bootAt=0,sampleAt=0,telemetryAt=0,anglesAt=0,homeAt=0,startAt=0;
 const char *reply="IDLE";
+MomentaryButton startButton;
+SlaveButtons slaveButtons;
+uint32_t masterStartCount=0, masterStopCount=0;
+bool masterStop=false, masterEstop=false, revokePending=false;
+bool stopReported=false, estopReported=false;
+uint32_t stopClosedAt=0;
 enum MasterZeroState { ZERO_IDLE, ZERO_SAMPLING, ZERO_DONE, ZERO_TIMEOUT, ZERO_CANCELED };
 MasterZeroState masterZeroState=ZERO_IDLE;
 uint32_t masterZeroAt=0, masterZeroRevision=0;
@@ -70,6 +78,8 @@ void trip(const char *cause,bool explicitStop=false){
         masterZeroState=ZERO_CANCELED;
     }
     if(active() || explicitStop){
+        revokePending=true;
+        linkState.stop_at=millis()-TEST_STOP_MS;
         snprintf(firstCause,sizeof(firstCause),"%s",cause);
         epoch++;seqSeen=false;homing=false;homeTiming=false;
         recordHold=false;playbackReady=false;havePlaybackTarget=false;
@@ -80,6 +90,25 @@ void trip(const char *cause,bool explicitStop=false){
         recordLogPending=true;snprintf(recordLogCause,sizeof(recordLogCause),"%s",cause);
         recordLogSamples=recordSequence;recordLogDrops=recordDrops;
     }
+}
+bool masterInputsOK(uint32_t now){
+    return !masterStop && !masterEstop && now-stopClosedAt>=30U;
+}
+
+void serviceButtons(uint32_t now){
+    const bool stopOpen=digitalRead(MASTER_STOP_PIN)==HIGH;
+    const bool estopOpen=digitalRead(MASTER_ESTOP_PIN)==HIGH;
+    const bool startPressed=startButton.pressed(digitalRead(MASTER_START_PIN)==LOW,now);
+    if(stopOpen || estopOpen)stopClosedAt=now;
+    const bool newlyStopped=stopOpen && !stopReported;
+    const bool newlyEmergency=estopOpen && !estopReported;
+    if(newlyStopped){masterStopCount++;stopReported=true;}
+    if(newlyEmergency)estopReported=true;
+    masterStop=stopOpen;
+    masterEstop=estopOpen;
+    if(masterInputsOK(now)){stopReported=false;estopReported=false;}
+    if(newlyEmergency || newlyStopped)trip(masterEstop?"MASTER_ESTOP":"MASTER_BUTTON_STOP",true);
+    if(startPressed && !active() && masterInputsOK(now))masterStartCount++;
 }
 bool healthy(){for(unsigned i=0;i<7;i++)if(samples[i].result!=AS5600_OK)return false;return true;}
 void sendState(uint32_t now){
@@ -104,6 +133,14 @@ void sendState(uint32_t now){
     s+=",\"recordDrops\":";s+=recordDrops;
     s+=",\"playbackReady\":";s+=playbackReady?1:0;
     s+=",\"home\":";s+=homing?1:0;
+    const bool buttonsFresh=slaveButtons.fresh(linkState.has_status,linkState.token,now);
+    s+=",\"buttons\":{\"masterStartCount\":";s+=masterStartCount;
+    s+=",\"masterStopCount\":";s+=masterStopCount;
+    s+=",\"masterStop\":";s+=masterStop?1:0;
+    s+=",\"masterEstop\":";s+=masterEstop?1:0;
+    s+=",\"slaveEstop\":";s+=(buttonsFresh && (slaveButtons.flags & BUTTON_ESTOP))?1:0;
+    s+=",\"slavePermit\":";s+=slaveButtons.permitted(linkState.has_status,linkState.token,now)?1:0;
+    s+=",\"slaveButtonsFresh\":";s+=buttonsFresh?1:0;s+='}';
     s+=",\"anglesFresh\":";s+=(hasAngles && now-anglesAt<500U)?1:0;
     s+=",\"valid\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=(unsigned)samples[i].result;}s+=']';
     s+=",\"raw\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=samples[i].raw;}s+=']';
@@ -118,6 +155,7 @@ void sendState(uint32_t now){
 void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootID || c.epoch!=epoch || (seqSeen && !pc_newer(c.seq,lastSeq)))return;
     seqSeen=true;lastSeq=c.seq;ackSeq=c.seq;reply="REJECTED";
+    if(c.op==PC_START && !masterInputsOK(now))return;
     if(c.op==PC_ZERO_MASTER){
         if(active() || masterZeroState==ZERO_SAMPLING || !sensorsOK || !encoder.sampled ||
            now-encoder.last_sample>100U || !healthy() || linkState.slave_armed)return;
@@ -164,6 +202,7 @@ void command(const pc_command_t &c,uint32_t now){
         Serial.println("[RECORD] Bat dau ghi; slave giu yen");return;
     }
     if(c.mode==PC_PLAYBACK && !trackAvailable(now))return;
+    if(revokePending || !slaveButtons.permitted(linkState.has_status,linkState.token,now))return;
     if(!test_master_start(&linkState,now))return;
     source=c.mode;linkState.external_pose=true;
     memset(&manualPose,0,sizeof(manualPose));manualPose.delay_ms=40;
@@ -197,6 +236,10 @@ void readPC(uint32_t now){
     }
 }
 void setup(){
+    pinMode(MASTER_START_PIN,INPUT_PULLUP);
+    pinMode(MASTER_STOP_PIN,INPUT_PULLUP);
+    pinMode(MASTER_ESTOP_PIN,INPUT_PULLUP);
+    stopClosedAt=millis();
     Serial.setTxBufferSize(2048); // Core 2.0.17 defaults to an unbuffered TX path.
     Serial.begin(115200,SERIAL_8N1,44,43);
     bootID=esp_random();if(!bootID)bootID=1;
@@ -209,7 +252,7 @@ void setup(){
     Serial.printf("[TIMING] encoderStep=%u ms CANpose=%u ms; HOME/test step=40 ms\n",(unsigned)STEP_DELAY_MS,(unsigned)TEST_POSE_MS);
 }
 void loop(){
-    uint32_t now=millis();readPC(now);
+    uint32_t now=millis();serviceButtons(now);readPC(now);
     if(active() && now-pcAt>500U)trip("PC_HEARTBEAT_TIMEOUT");
     if(motionActive() && (source==PC_MANUAL || source==PC_PLAYBACK) && !homing && now-poseAt>500U)trip("PC_TARGET_TIMEOUT");
     if(canOK && !(recordHold && source==PC_SOURCE)){
@@ -242,6 +285,8 @@ void loop(){
                         trip(why,true);
                     }
                 }
+            }else if(f.can_id==CAN_BUTTONS && f.can_dlc==4){
+                slaveButtons.receive(f.data,now);
             }else if(f.can_id==CAN_RX_DIAGNOSTIC && f.can_dlc==8 && f.data[0]==PROTOCOL_VERSION && f.data[3]<=RX_FAULT_BUS){
                 uint16_t token=(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8);
                 if(!rxLogSeen || token!=rxLogLastToken || now-rxLogAt>=1000U){
@@ -270,6 +315,9 @@ void loop(){
         if(recording() && encoder.mode==MASTER_RUN)sendRecordSample(millis());
     }
     now=millis();
+    serviceButtons(now);
+    if(motionActive() && now-linkState.status_at<=CONTROL_TIMEOUT_MS &&
+       !slaveButtons.permitted(linkState.has_status,linkState.token,now))trip("SLAVE_BUTTONS_LOCKED",true);
     if(masterZeroState==ZERO_SAMPLING){
         if(encoder.mode==MASTER_RUN)masterZeroState=ZERO_DONE;
         else if(now-masterZeroAt>=10000U){
@@ -307,7 +355,12 @@ void loop(){
     if(canOK && have && !(recordHold && source==PC_SOURCE)){
         uint16_t frameID=frame.id;
         if(frame.kind==TEST_SEND_FRAGMENT && source==PC_PLAYBACK && playbackReady)frameID=CAN_TRACK;
-        if(canbus.send(frameID,frame.data,frame.length,frame.kind==TEST_SEND_STOP))test_master_sent(&linkState,&frame,millis());
+        const bool revoke=frame.kind==TEST_SEND_STOP && revokePending;
+        if(revoke)frame.data[2]=STOP_REVOKE;
+        if(canbus.send(frameID,frame.data,revoke?3:frame.length,frame.kind==TEST_SEND_STOP)){
+            if(revoke){revokePending=false;slaveButtons.seen=false;}
+            test_master_sent(&linkState,&frame,millis());
+        }
     }
     if(sessionLogPending && Serial.availableForWrite()>=128){
         Serial.printf("[SLAVE SESSION] %u -> %u reason=%u CAN=0x%02X PWM=%u\n",

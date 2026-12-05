@@ -10,6 +10,8 @@
 
 **Sửa bám encoder chậm:** nạp lại cả master UART và Uno: encoder 1°/20 ms, CAN pose 50 ms, TX UART có bộ đệm/không chờ snapshot. HOME/test vẫn 1°/40 ms; START/STOP/watchdog, HOME và góc giới hạn không đổi. Không cần đổi EXE. Kết quả mô phỏng đổi 30°: tới đích 1231 → 639 ms, chưa đo trên servo thật.
 
+**Nút vật lý master/slave.** Bản mới `dist/PhysicalButtons/Robot6DOF.exe` thêm START, STOP và dừng khẩn trên ESP32. Uno nhận dừng khẩn và CHO PHÉP tại chỗ. Nút START dùng chế độ đã chọn trên app. Nạp firmware và đấu nút theo [hướng dẫn mới](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave).
+
 Mô hình STEP thể hiện góc lệnh PWM slave báo về, không phải góc đo thực; trục/chiều 3D và kẹp chưa hiệu chuẩn cơ khí. App giữ nguyên màn hình MOVE cũ qua `--uart-move`; màn hình NMEA/UDP hai laptop cũ mở bằng `--network-control`. Các mục lịch sử bên dưới mô tả các chế độ riêng đó.
 
 **CAN robot 25/11/2026:** [Hướng dẫn chạy](firmware/can101/HUONG_DAN_CHAY_CAN101.md): chia bước tay/kẹp 1°/40 ms, tự bắt đầu một lần sau điều kiện chờ, giữ HOME cũ; STOP/lỗi vẫn khóa tới START/PREPARE mới. Bản test góc và bản encoder đều đã cập nhật; không đổi ứng dụng Windows.

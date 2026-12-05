@@ -19,7 +19,8 @@ extern int mockOE;
 inline uint32_t millis(){return mockTime;}
 inline void pinMode(int,int){}
 inline void digitalWrite(int pin,int value){if(pin==5)mockOE=value;}
-inline int digitalRead(int){return LOW;}
+inline int mockPins[6]={LOW,LOW,LOW,LOW,HIGH,LOW};
+inline int digitalRead(int pin){return mockPins[pin];}
 template<class T> T constrain(T value,T low,T high){return value<low?low:value>high?high:value;}
 struct FakeSerial {
     std::string text;

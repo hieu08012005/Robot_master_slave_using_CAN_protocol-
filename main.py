@@ -2150,6 +2150,15 @@ def can_decode(line):
         for key, maximum in (("masterZero", 4), ("masterZeroRevision", 0xffffffff)):
             if type(d.get(key)) is not int or not 0 <= d[key] <= maximum:
                 raise ValueError("Sai trạng thái lấy mốc master")
+    if "buttons" in d:
+        buttons = d["buttons"]
+        if not isinstance(buttons, dict):
+            raise ValueError("Sai trạng thái nút")
+        for key in ("masterStartCount", "masterStopCount", "masterStop", "masterEstop",
+                    "slaveEstop", "slavePermit", "slaveButtonsFresh"):
+            upper = 0xffffffff if key.endswith("Count") else 1
+            if type(buttons.get(key)) is not int or not 0 <= buttons[key] <= upper:
+                raise ValueError("Sai trạng thái nút")
     return d
 
 
@@ -2268,6 +2277,7 @@ class CanSession:
         self.pending_zero = False
         self.zero_confirmation = None
         self.zero_unconfirmed = False
+        self.physical_start_at = None
         self.record_state = "IDLE"
         self.record_samples = []
         self.record_origin = self.record_sequence = None
@@ -2305,6 +2315,7 @@ class CanSession:
             self.pending_zero = False
             self.zero_confirmation = None
             self.zero_unconfirmed = False
+            self.physical_start_at = None
             self.generation += 1
 
     def stop(self):
@@ -2324,6 +2335,12 @@ class CanSession:
                 return False
             self.data = d
             self.seen = now
+            buttons = d.get("buttons")
+            prior = previous.get("buttons") if previous else None
+            if (buttons and prior and (d["boot"], d["epoch"], d.get("buttonSource")) ==
+                    (previous["boot"], previous["epoch"], previous.get("buttonSource")) and
+                    newer32(buttons["masterStartCount"], prior["masterStartCount"])):
+                self.physical_start_at = now
             if self.zero_confirmation and d.get("masterZeroRevision", self.zero_confirmation[0]) != self.zero_confirmation[0]:
                 self.zero_confirmation = None
                 self.zero_unconfirmed = False
@@ -2343,6 +2360,11 @@ class CanSession:
             if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease:
                 return False
             if self.zero_confirmation or d.get("masterZero") == 1:
+                return False
+            buttons = d.get("buttons")
+            if buttons and (buttons["masterStop"] or buttons["masterEstop"] or
+                    (mode != "RECORD_HOLD" and (not buttons["slaveButtonsFresh"] or
+                    buttons["slaveEstop"] or not buttons["slavePermit"]))):
                 return False
             offline_hold = mode == "RECORD_HOLD" and d.get("netSource") and not d["armed"]
             if d["state"] != "LOCKED" or (not offline_hold and
@@ -2514,6 +2536,11 @@ class CanSession:
     def snapshot(self):
         with self.lock:
             return self.data, self.seen, self.lease, self.waiting
+
+    def take_physical_start(self, now):
+        with self.lock:
+            requested, self.physical_start_at = self.physical_start_at, None
+            return requested is not None and now-requested < 0.25
 
     def commands(self, now=None):
         now = time.monotonic() if now is None else now
@@ -2728,15 +2755,18 @@ def newer32(value, previous):
 
 def gateway_status(values):
     """Validate the same compact G1 snapshot on both USB and UDP."""
-    if not isinstance(values, list) or len(values) != 25:
+    if not isinstance(values, list) or len(values) not in (25, 27):
         raise ValueError("Sai số trường G1")
     limits = (0xffffffff,)*3 + (2, 1, 1, 65535, 1, 255, 1, 1, 1, 255, 1, 1, 255, 5)
     for v, upper in zip(values, limits):
         net_uint(v, upper)
-    q = values[17:]
+    q = values[17:25]
     if q[1] != q[2] or type(q[2]) is not int:
         raise ValueError("Sai vai G1")
     can_pose([q[i] for i in (0, 1, 3, 4, 5, 6, 7)])
+    if len(values) == 27:
+        net_uint(values[25], 1)
+        net_uint(values[26], 3)
     return values
 
 
@@ -2814,13 +2844,13 @@ class InternetRobotThread(IoThread):
         self.uart_seq = (self.uart_seq+1) & 0xffffffff
         self.write(can_frame(f"C {boot} {epoch} {self.uart_seq} {command}"))
 
-    def lock_robot(self, reason, notify=True):
+    def lock_robot(self, reason, notify=True, stop_source=True):
         # Rotate the local grant even for STOP while still waiting for START.
         if self.master:
             if notify and self.sid and self.op != "RECORD_HOLD":
                 self.packet("STOP")
                 self.stop_sid=self.sid
-            if self.src:
+            if self.src and stop_source:
                 self.write(b"!\n")
         else:
             if self.g:
@@ -2847,10 +2877,19 @@ class InternetRobotThread(IoThread):
             d = can_decode(line)
             if d.get("encoderSourceV1") != 1:
                 raise ValueError("Cần nạp ESP hỗ trợ SOURCE")
+            previous_buttons = self.src.get("buttons") if self.src else None
+            buttons = d.get("buttons")
             if self.src and (d["boot"], d["epoch"]) == (self.src["boot"], self.src["epoch"]):
                 if not newer32(d["t"], self.src["t"]):
                     return
-            elif self.src and self.op:
+            same_boot = self.src and self.src["boot"] == d["boot"]
+            physical_stop = buttons and (buttons["masterEstop"] or buttons["masterStop"] or
+                (same_boot and previous_buttons and newer32(buttons["masterStopCount"], previous_buttons["masterStopCount"])) or
+                (same_boot and self.src["epoch"] != d["epoch"] and d["why"] in ("MASTER_ESTOP", "MASTER_BUTTON_STOP")))
+            if physical_stop and (self.op or self.permit):
+                self.lock_robot("Dừng vật lý tại master • " + d["why"], stop_source=False)
+                self.permit = False
+            elif self.src and self.op and (d["boot"], d["epoch"]) != (self.src["boot"], self.src["epoch"]):
                 self.lock_robot("ESP đổi phiên • " + d["why"])
             self.src, self.src_at = d, now
         elif self.master and line.startswith(b"@R "):
@@ -2869,13 +2908,18 @@ class InternetRobotThread(IoThread):
             if self.g and values[:2] == self.g[:2] and not newer32(values[2], self.g[2]):
                 return
             changed = self.g and (values[:2] != self.g[:2] or values[6] != self.g[6])
+            old_permit = self.g and len(self.g) == 27 and self.g[25:] == [1, 2]
+            new_permit = len(values) == 27 and values[25:] == [1, 2]
             self.g, self.g_at = values, now
-            if (self.op or self.permit) and (changed or values[8] or not values[9] or not values[10]):
+            if (self.op or self.permit) and (changed or values[8] or not values[9] or not values[10] or
+                    (len(values) == 27 and not new_permit)):
                 self.lock_robot(f"Cầu/CAN đổi trạng thái • token={values[6]} reason={values[15]}")
             elif self.op and values[3]:
                 self.was_running = True
             elif self.was_running:
                 self.lock_robot("Cầu đã khóa")
+            elif new_permit and not old_permit:
+                self.permit_request.set()
         elif not self.master and line.startswith(b"@D1 "):
             fields = list(map(int, can_payload(line).split()[1:]))
             if len(fields) == 6:
@@ -2977,7 +3021,8 @@ class InternetRobotThread(IoThread):
 
     def gateway_ready(self, now):
         g=self.g
-        return g and now-self.g_at<0.3 and g[3]==0 and g[7] and not g[8] and g[9] and g[10] and not g[11]
+        return (g and now-self.g_at<0.3 and g[3]==0 and g[7] and not g[8] and g[9] and g[10]
+                and not g[11] and (len(g)==25 or g[25:]==[1,2]))
 
     def slave_tick(self, now):
         if self.permit_request.is_set():
@@ -3034,6 +3079,10 @@ class InternetRobotThread(IoThread):
                 if self.src["state"]=="LOCKED":
                     self.board("ZERO_MASTER")
             elif words[0]=="START":
+                buttons = self.src.get("buttons", {}) if self.src else {}
+                if not self.src or now-self.src_at>=WATCHDOG or buttons.get("masterStop") or buttons.get("masterEstop"):
+                    self.session.cancel()
+                    continue
                 self.op=words[1]
                 self.pending_at=now
                 self.sample_at=-10
@@ -3093,8 +3142,16 @@ class InternetRobotThread(IoThread):
                 if key in source:d[key]=source[key]
         if g:
             d.update(can=g[7],err=g[8],slave=g[9],pwm=g[10],armed=g[11],slaveReason=g[12],
-                     home=g[4],anglesFresh=g[14],angles=g[17:],slaveTrack=g[13],playbackReady=g[5])
+                     home=g[4],anglesFresh=g[14],angles=g[17:25],slaveTrack=g[13],playbackReady=g[5])
             d["state"]=("LOCKED","STARTING","RUNNING")[g[3]]
+        if (source and "buttons" in source) or (g and len(g) == 27):
+            d["buttons"] = (dict(source["buttons"]) if source and "buttons" in source else
+                            dict(masterStartCount=0, masterStopCount=0, masterStop=0, masterEstop=0))
+            if source:
+                d["buttonSource"] = (source["boot"], source["epoch"])
+            fresh, flags = g[25:] if g and len(g) == 27 else (0, 0)
+            d["buttons"].update(slaveButtonsFresh=fresh, slaveEstop=int(bool(flags & 1)),
+                                slavePermit=int(fresh and flags == 2))
         if self.op=="RECORD_HOLD":
             d.update(state="RECORDING",recording=1)
         elif self.op and not self.remote_started and self.master:
@@ -3242,6 +3299,7 @@ class CanDemoUart:
         self.master_zero_at = None
         self.master_zero_revision = 0
         self.master_zero_state = 0
+        self.master_start_count = 0
         self.recording = False
         self.record_seq = 0
         self.record_last = 0.0
@@ -3271,6 +3329,8 @@ class CanDemoUart:
                      state="RUNNING" if self.running else "RECORDING" if self.recording else "LOCKED", can=1, err=0, slave=1, pwm=1,
                      armed=int(self.running), slaveReason=0, zero=zero, home=0, anglesFresh=1,
                      masterZero=self.master_zero_state, masterZeroRevision=self.master_zero_revision,
+                     buttons=dict(masterStartCount=self.master_start_count, masterStopCount=0, masterStop=0,
+                                  masterEstop=0, slaveEstop=0, slavePermit=1, slaveButtonsFresh=1),
                      valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale,
                      trajectoryVersion=1, slaveTrack=1, recording=int(self.recording), recordDrops=0,
                      playbackReady=int(self.source == "PLAYBACK" and self.first_play_target))
@@ -3409,6 +3469,9 @@ class CanWindow(QMainWindow):
         zero_row.addWidget(self.master_zero_label, 1)
         self.status = QLabel("Chưa có dữ liệu UART101"); self.status.setWordWrap(True); layout.addWidget(self.status)
         self.cause = QLabel("Nguyên nhân dừng đầu tiên: —"); self.cause.setWordWrap(True); layout.addWidget(self.cause)
+        self.button_status = QLabel("Nút vật lý • chờ dữ liệu")
+        self.button_status.setWordWrap(True)
+        layout.addWidget(self.button_status)
         split = QSplitter(Qt.Horizontal); layout.addWidget(split, 1)
         left = QWidget(); ll = QVBoxLayout(left); split.addWidget(left)
         self.viewer_label = QLabel("Mô hình SLAVE từ STEP • góc lệnh PWM, không phải góc đo thực")
@@ -3763,6 +3826,16 @@ class CanWindow(QMainWindow):
         fresh = d is not None and time.monotonic()-seen <= WATCHDOG
         zero_ready, zero_busy, zero_label = self.session.master_zero_status()
         slave_role = self.net_role.currentData() == "slave"
+        buttons = d.get("buttons") if fresh else None
+        if buttons:
+            local = ("Master dừng khẩn" if buttons["masterEstop"] else
+                     "Master STOP" if buttons["masterStop"] else "Master sẵn sàng")
+            remote = ("Chờ trạng thái nút slave" if not buttons["slaveButtonsFresh"] else
+                      "Slave dừng khẩn" if buttons["slaveEstop"] else
+                      "Slave đã cho phép" if buttons["slavePermit"] else "Chờ bấm CHO PHÉP ở slave")
+            self.button_status.setText(remote if slave_role else f"Nút vật lý • {local} • {remote}")
+        else:
+            self.button_status.setText("Nút vật lý • chờ dữ liệu" if not fresh else "Firmware chưa báo trạng thái nút vật lý")
         self.master_zero_button.setVisible(not slave_role)
         self.master_zero_label.setVisible(not slave_role)
         self.master_zero_button.setEnabled(zero_ready and not slave_role)
@@ -3798,8 +3871,12 @@ class CanWindow(QMainWindow):
             self.scale_status.setText("Cần nạp master UART mới hỗ trợ scale kẹp." if fresh else "Chưa có dữ liệu scale mới từ master.")
         self.connection_label.setText("● UART101 đang cập nhật" if fresh else "● Chưa có dữ liệu mới / mất kết nối")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
+        if buttons:
+            ready = ready and not (buttons["masterStop"] or buttons["masterEstop"] or buttons["slaveEstop"]) and buttons["slaveButtonsFresh"] and buttons["slavePermit"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
         self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not zero_busy and not slave_role)); self.stop_button.setEnabled(self.session.online)
+        if self.session.take_physical_start(time.monotonic()) and self.start_button.isEnabled():
+            self.start_robot()
         if slave_role:
             self.record_button.setEnabled(False);self.play_button.setEnabled(False)
         elif self.net_role.currentData()=="master" and fresh:
@@ -3931,7 +4008,7 @@ def setup_can_smoke(window):
         elif phase == 9 and d.get("masterZero") == 2:
             if d["zero"] != 50 or len(window.demo.writes) != 1 or b" ZERO_MASTER*" not in window.demo.writes[0]:
                 window.exit_code = 1; timer.stop(); window.close(); return
-            window.mode.setCurrentIndex(1); window.start_robot(); phase = 1
+            window.mode.setCurrentIndex(1); window.demo.master_start_count += 1; phase = 1
         elif phase == 1 and d["state"] == "RUNNING" and not waiting:
             window.gripper_scale.setValue(3.0); window.apply_gripper_scale(); phase = 4
         elif phase == 4 and d.get("gripperScale") == 3.0:

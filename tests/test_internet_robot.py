@@ -22,6 +22,8 @@ class Board:
         self.scale=1
         self.ready=False
         self.zero_revision=0
+        self.button_flags=None
+        self.master_stop_count=0
 
     @property
     def in_waiting(self):
@@ -32,11 +34,17 @@ class Board:
             if self.gateway:
                 values=[11,self.ep,self.count,2 if self.op else 0,0,int(self.ready),22,1,0,1,1,
                         int(bool(self.op)),0,1,1,0,r.NET_MODES.index(self.op or "MANUAL")]+self.q
+                if self.button_flags is not None:
+                    values.extend((1,self.button_flags))
                 self.buf.extend(r.can_frame("G1 "+" ".join(map(str,values))))
             else:
                 d=state(t=self.count,epoch=self.ep,encoderSourceV1=1,gripperScale=self.scale,
                         masterZero=2 if self.zero_revision else 0,masterZeroRevision=self.zero_revision,
                         state="RECORDING" if self.op else "LOCKED",source="SOURCE" if self.op else "ENCODER")
+                if self.button_flags is not None:
+                    d["buttons"]=dict(masterStartCount=0,masterStopCount=self.master_stop_count,
+                                      masterStop=0,masterEstop=self.button_flags,slaveEstop=0,
+                                      slavePermit=0,slaveButtonsFresh=0)
                 self.buf.extend(r.can_frame(json.dumps(d)))
                 if self.op:
                     self.buf.extend(r.can_frame(f"R 123 {self.ep} {self.seq} {self.count} 5 -4 3 -2 1 0 9"))
@@ -51,6 +59,8 @@ class Board:
         self.writes.append(data)
         if data.startswith(b"!"):
             self.ep+=1;self.op=None;self.ready=False
+            if self.gateway and self.button_flags is not None:
+                self.button_flags=0
         else:
             parts=r.can_payload(data).decode().split()
             if int(parts[2])!=self.ep:return len(data)
@@ -121,6 +131,21 @@ class InternetTests(unittest.TestCase):
         self.assertIn(b" ZERO_MASTER*", self.esp.writes[0])
         self.assertFalse(self.app.lease)
         self.assertEqual(self.gateway.writes, [])
+
+    def test_physical_slave_permission_and_master_stop_over_internet(self):
+        self.esp.button_flags=0
+        self.gateway.button_flags=0
+        self.until(lambda:self.app.data.get("buttons", {}).get("slaveButtonsFresh"))
+        self.assertFalse(self.app.start("AUTO"))
+        self.gateway.button_flags=2
+        self.until(lambda:self.app.data.get("permitted"))
+        self.assertTrue(self.app.start("AUTO"))
+        self.until(lambda:self.gateway.op=="AUTO" and self.m.remote_started)
+        self.esp.button_flags=1
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+        self.esp.button_flags=0
+        self.until(lambda:not self.app.data["buttons"]["masterEstop"])
+        self.assertFalse(self.app.start("AUTO"))
 
     def test_hold_without_grant_and_playback(self):
         self.assertTrue(self.app.start_recording(False))
