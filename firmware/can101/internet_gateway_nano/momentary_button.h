@@ -1,4 +1,5 @@
 #pragma once
+#include <Arduino.h>
 
 // Only a debounced press after a stable release generates an event.
 class MomentaryButton {

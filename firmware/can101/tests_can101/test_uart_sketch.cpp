@@ -31,7 +31,6 @@ static void status(){
     can_frame f={};f.can_id=CAN_STATUS;f.can_dlc=8;
     f.data[0]=1;f.data[1]=(uint8_t)slave.token;f.data[2]=(uint8_t)(slave.token>>8);
     f.data[3]=slave.armed;f.data[4]=slave.reason;f.data[5]=accepted;f.data[7]=pwmStatusOK;canbus.rx.push_back(f);
-    canbus.rx.push_back({CAN_BUTTONS,4,{PROTOCOL_VERSION,(uint8_t)slave.token,(uint8_t)(slave.token>>8),BUTTON_PERMIT}});
     for(unsigned half=0;half<2;half++){
         f={};f.can_id=half?CAN_ANGLES_B:CAN_ANGLES_A;f.can_dlc=8;f.data[0]=hbSeqTest;f.data[1]=(uint8_t)half;
         for(unsigned i=0;i<4;i++)f.data[2+i]=(uint8_t)(int8_t)slave.current[half*4+i];
@@ -77,10 +76,12 @@ int main(){
     mockPins[MASTER_START_PIN]=HIGH;run(60);
     mockPins[MASTER_ESTOP_PIN]=HIGH;run(150);
     assert(masterEstop && !active() && !strcmp(firstCause,"MASTER_ESTOP"));
+    assert(mockPins[MASTER_BUZZER_PIN]==HIGH);
     Serial.feed(cmd("START AUTO",epoch));run(100);
     assert(!active());
     mockPins[MASTER_ESTOP_PIN]=LOW;run(60);
     assert(!masterEstop && !active());
+    assert(mockPins[MASTER_BUZZER_PIN]==LOW);
     const auto scaleCommand=cmd("GRIP_SCALE 3.00",epoch);
     Serial.feed(scaleCommand);run(200);
     assert(encoder.gripper_scale==3 && !active() && !slave.armed);

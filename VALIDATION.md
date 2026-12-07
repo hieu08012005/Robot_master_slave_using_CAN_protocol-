@@ -1,5 +1,12 @@
 # Kết quả kiểm chứng
 
+## 07/12/2026 — dashboard tiếng Anh, camera và bảng nút Nano
+
+- 52 kiểm thử app đạt. Source smoke kiểm tra WebGL, video giả lập 1280 × 720, UART và luồng START/STOP/lấy mốc/quỹ đạo. Ảnh kiểm tra cho thấy camera lớn phía trên, mô hình 3D nhỏ hơn phía dưới. Camera và chất lượng Internet thật chưa được đo.
+- Hai bộ host test firmware đạt. Harness Nano kiểm tra cấp quyền qua A3, START bị từ chối trước khi cấp quyền, A4 hở khóa và gửi STOP đến state machine Uno thật, nhả A4 vẫn khóa, cần nhả rồi bấm A3 lại; GPIO còi đã kiểm tra khi cấp quyền và dừng khẩn. Harness ESP32 kiểm tra GPIO7 ở nhịp khẩn.
+- Arduino CLI compile đạt ESP32-S3 **298369 flash /19688 RAM**, Nano Classic **15288 /921**, Uno B **16552 /875** (byte). Chưa nạp board thật. Uno B giữ cơ chế watchdog 500 ms khi CAN mất.
+- `build.ps1 -DistDirectory dist/EnglishDashboard` hoàn tất, gồm smoke EXE dashboard, MOVE với UART loopback và WebGL, GUI mạng cũ, local Master/Slave và cổng UDP bị chiếm. File EXE nằm ở `dist/EnglishDashboard/Robot6DOF.exe`.
+
 ## Nút vật lý master/slave
 
 - 52 kiểm thử app đạt. Kiểm tra một cạnh START mới, quyền slave bắt buộc, mở lại COM lấy số đếm làm mốc và dừng khẩn từ master qua hai đầu UDP loopback.

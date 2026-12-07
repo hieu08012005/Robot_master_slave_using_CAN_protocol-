@@ -18,8 +18,11 @@ extern uint8_t MCUSR;
 extern int mockOE;
 inline uint32_t millis(){return mockTime;}
 inline void pinMode(int,int){}
-inline void digitalWrite(int pin,int value){if(pin==5)mockOE=value;}
-inline int mockPins[6]={LOW,LOW,LOW,LOW,HIGH,LOW};
+#define A3 17
+#define A4 18
+#define A5 19
+inline int mockPins[20]={};
+inline void digitalWrite(int pin,int value){mockPins[pin]=value;if(pin==5)mockOE=value;}
 inline int digitalRead(int pin){return mockPins[pin];}
 template<class T> T constrain(T value,T low,T high){return value<low?low:value>high?high:value;}
 struct FakeSerial {

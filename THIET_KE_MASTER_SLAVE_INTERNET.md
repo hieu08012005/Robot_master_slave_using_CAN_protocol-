@@ -1,6 +1,6 @@
 # Robot 6DOF qua Internet bằng hai laptop và Tailscale
 
-**Bản có nút vật lý.** Mở `dist/PhysicalButtons/Robot6DOF.exe` ở cả hai máy và nạp lại ESP32-S3, Nano A, Uno B. Chờ hai máy thấy nhau, bấm **CHO PHÉP** ở D4 Uno B rồi **START** trên ESP32 hoặc app Master. Nano chuyển tiếp trạng thái D3/D4 qua `@G1` với hai trường cuối mới là `buttonsFresh` và `buttonFlags`. Qua UDP, app giữ nguyên 25 trường đầu và chuyển tiếp hai trường này trong `g`. [Đấu dây và cách dùng](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
+**Bản bảng nút Nano.** Mở `dist/EnglishDashboard/Robot6DOF.exe` ở cả hai máy. Nano đọc trực tiếp A3 (CHO PHÉP), A4 (DỪNG KHẨN), điều khiển còi A5. Chờ hai máy kết nối, bấm A3 trên Nano rồi START trên ESP32 hoặc app Master. `@G1` có `buttonsFresh=1` và `buttonFlags` từ Nano, bit 0 báo khẩn và bit 1 báo quyền. App chuyển tiếp hai trường cuối qua UDP trong `g`. [Đấu dây và cách dùng](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
 
 **Bản triển khai ngày 29/11/2026.** Hệ thống cục bộ tại mốc `8dfac6e` đã được người vận hành thử trên robot. Phần Internet đã được thử bằng hai app qua UDP loopback với UART mô phỏng và bằng sketch cầu nối với logic Uno B trên máy tính. Việc đo độ trễ qua hai địa điểm và thử cơ cấu thật còn cần thực hiện tại robot.
 

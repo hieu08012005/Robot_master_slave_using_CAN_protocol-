@@ -4,9 +4,9 @@
 
 [Sơ đồ chân và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave). GPIO4 đọc START NO, GPIO5 đọc STOP NC, GPIO6 đọc dừng khẩn NC. START báo sự kiện để app chạy chế độ đang chọn. STOP và dừng khẩn khóa trên ESP32 và hủy lệnh đang chờ.
 
-UART101 status v1 thêm object `buttons` gồm `masterStartCount`, `masterStopCount` (`uint32`), `masterStop`, `masterEstop`, `slaveEstop`, `slavePermit`, `slaveButtonsFresh` (0/1). App dùng bản tin đầu làm mốc bộ đếm; đọc nhấn START mới một lần. Master nhận nút Uno từ CAN `0x305` DLC4, `[version, tokenLow, tokenHigh, flags]`, bit0 là E-stop, bit1 là quyền chạy. Chỉ dùng trạng thái cùng token và mới dưới 500 ms. Master từ chối START chuyển động khi thiếu quyền. START SOURCE/ghi giữ yên dùng cho nguồn góc khi slave không cần chuyển động.
+GPIO7 điều khiển còi chủ động active-high. Hai tiếng báo sau HOME, một tiếng dài hơn khi STOP, nhịp lặp khi tác động nút khẩn. Lệnh UART `RUN_NOTICE` từ app Internet phát mẫu âm RUN khi Nano xác nhận đã qua HOME. Lệnh này chỉ báo âm thanh.
 
-CAN `0x080` vẫn dùng `E5 7A` để giữ trạng thái dừng định kỳ. Khung ba byte `E5 7A 01` thu hồi cả quyền CHO PHÉP chưa dùng. Khung này được ưu tiên khi STOP hoặc mất phiên đang chạy. Uno mới nhận cả hai dạng.
+UART101 vẫn báo `buttons.masterStartCount`, `masterStopCount`, `masterStop` và `masterEstop`. Trường `slavePanelRequired=0` thể hiện kết nối ESP32 trực tiếp ở chế độ Local. Ở chế độ Internet, app nhận quyền và nút khẩn từ Nano qua `@G1`. CAN `0x080` dùng lại DLC2 `E5 7A` để dừng Uno B. Nút A4 trên Nano ngắt phiên tại Nano và gửi STOP qua CAN.
 
 ## Lấy lại mốc master qua app — 05/12/2026
 

@@ -23,6 +23,7 @@ bool pc_parse(const char *line,pc_command_t *out){
     if(!number(&p,&out->boot)||!number(&p,&out->epoch)||!number(&p,&out->seq))return false;
     if(!strcmp(p,"HB")){out->op=PC_HB;return true;}
     if(!strcmp(p,"ZERO_MASTER")){out->op=PC_ZERO_MASTER;return true;}
+    if(!strcmp(p,"RUN_NOTICE")){out->op=PC_RUN_NOTICE;return true;}
     if(master_parse_gripper_scale(p,strlen(p),&out->gripper_scale_x100)){
         out->op=PC_GRIP_SCALE;return true;
     }

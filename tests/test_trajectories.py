@@ -110,7 +110,7 @@ class TrajectorySessionTests(unittest.TestCase):
                        angles=[10, 5, 5, -10, 5, -5, 10, 20]), 10.35)
         self.assertEqual(s.commands(10.35)[1], [b"!\n"])
         self.assertIsNone(s.playback)
-        self.assertIn("phát xong", s.trajectory_message)
+        self.assertIn("Playback complete", s.trajectory_message)
         s.connect(False); s.connect(True); s.update(state(), 12)
         self.assertEqual(s.commands(12.1)[1], [])
 

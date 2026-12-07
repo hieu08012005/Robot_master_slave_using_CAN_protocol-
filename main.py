@@ -43,7 +43,7 @@ from PyQt5.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
     QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPushButton, QSlider, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
-    QCheckBox, QPlainTextEdit, QScrollArea, QSplitter, QTabWidget,
+    QCheckBox, QPlainTextEdit, QScrollArea, QSizePolicy, QSplitter, QTabWidget,
 )
 
 # WebEngine must share GL contexts before QApplication is constructed.
@@ -948,15 +948,16 @@ class VideoReceiveThread(IoThread):
 
 class CameraThread(IoThread):
     def __init__(self, state, mailbox, target, port, session, camera_id, quality, fps, width,
-                 bind_ip="0.0.0.0"):
+                 bind_ip="0.0.0.0", *, capture_height=None):
         super().__init__()
         self.state, self.mailbox, self.target, self.port = state, mailbox, target, port
         self.session, self.camera_id = session, camera_id
         self.quality, self.fps, self.width = quality, fps, width
         self.bind_ip = bind_ip
+        self.capture_height = capture_height or width * 3 // 4
 
     def test_frame(self, now):
-        frame = np.full((self.width * 3 // 4, self.width, 3), (38, 24, 12), dtype=np.uint8)
+        frame = np.full((self.capture_height, self.width, 3), (38, 24, 12), dtype=np.uint8)
         x = int(self.width * (0.5 + 0.35 * math.sin(now)))
         cv2.circle(frame, (x, frame.shape[0] // 2), max(12, self.width // 12), (220, 200, 30), -1)
         cv2.putText(frame, "SLAVE - LOCAL TEST", (12, 30), cv2.FONT_HERSHEY_SIMPLEX,
@@ -976,7 +977,7 @@ class CameraThread(IoThread):
                 if not cap.isOpened():
                     raise RuntimeError(f"Không mở được camera {self.camera_id}")
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.width * 3 // 4)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_height)
                 cap.set(cv2.CAP_PROP_FPS, self.fps)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -998,11 +999,13 @@ class CameraThread(IoThread):
                 failures = 0
                 if frame.shape[1] > self.width:
                     height = round(frame.shape[0] * self.width / frame.shape[1])
-                    frame = cv2.resize(frame, (self.width, height))
+                    frame = cv2.resize(frame, (self.width, height), interpolation=cv2.INTER_AREA)
                 self.mailbox.put(bgr_to_image(frame))
                 snap = self.state.snapshot()
                 if snap["network_running"] and started - snap["peer_seen"] < WATCHDOG:
                     encoded, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.quality])
+                    if encoded and len(jpeg) > MAX_JPEG_BYTES and self.quality > 65:
+                        encoded, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 65])
                     if encoded and len(jpeg) <= MAX_JPEG_BYTES:
                         frame_id = self.state.next_video_frame()
                         for chunk in video_chunks(jpeg.tobytes(), self.session, frame_id):
@@ -2159,6 +2162,8 @@ def can_decode(line):
             upper = 0xffffffff if key.endswith("Count") else 1
             if type(buttons.get(key)) is not int or not 0 <= buttons[key] <= upper:
                 raise ValueError("Sai trạng thái nút")
+    if "slavePanelRequired" in d and (type(d["slavePanelRequired"]) is not int or d["slavePanelRequired"] not in (0, 1)):
+        raise ValueError("Sai kiểu bảng nút slave")
     return d
 
 
@@ -2283,7 +2288,7 @@ class CanSession:
         self.record_origin = self.record_sequence = None
         self.record_seen = 0.0
         self.record_metadata = {}
-        self.trajectory_message = "Sẵn sàng tạo hoặc chọn chương trình"
+        self.trajectory_message = "Record a program or choose a saved one"
         self.playback = None
         self.play_ticks = []
         self.play_started = None
@@ -2301,9 +2306,9 @@ class CanSession:
         with self.lock:
             if self.record_state in ("WAITING", "RECORDING"):
                 self.record_state = "INTERRUPTED"
-                self.trajectory_message = "Bản ghi bị ngắt; cần ghi lại"
+                self.trajectory_message = "Recording interrupted. Record again."
             if self.playback is not None:
-                self.trajectory_message = "Đã dừng phát quỹ đạo"
+                self.trajectory_message = "Playback stopped"
                 self.playback = None
                 self.play_started = None
             self.lease = False
@@ -2345,7 +2350,7 @@ class CanSession:
                 self.zero_confirmation = None
                 self.zero_unconfirmed = False
             if self.lease and self.selected in RECORD_MODES and d.get("recording") and d.get("recordDrops", 0):
-                self.stop(); self.trajectory_message = "Master báo thiếu mẫu UART; đã hủy bản ghi"
+                self.stop(); self.trajectory_message = "Recording canceled because UART samples were dropped"
             if self.lease:
                 if d["state"] != "LOCKED":
                     self.waiting = False
@@ -2363,7 +2368,7 @@ class CanSession:
                 return False
             buttons = d.get("buttons")
             if buttons and (buttons["masterStop"] or buttons["masterEstop"] or
-                    (mode != "RECORD_HOLD" and (not buttons["slaveButtonsFresh"] or
+                    (mode != "RECORD_HOLD" and d.get("slavePanelRequired", True) and (not buttons["slaveButtonsFresh"] or
                     buttons["slaveEstop"] or not buttons["slavePermit"]))):
                 return False
             offline_hold = mode == "RECORD_HOLD" and d.get("netSource") and not d["armed"]
@@ -2405,23 +2410,23 @@ class CanSession:
             ready = supported and not busy and not self.lease and not self.stop_requested and (
                 d["state"] == "LOCKED" and not d["armed"] and not any(d["valid"]))
             if not fresh:
-                label = "Chờ dữ liệu master"
+                label = "Waiting for master data"
             elif not supported:
-                label = "Cần firmware master hỗ trợ lấy lại mốc"
+                label = "Update the master firmware to zero from the app"
             elif waiting:
-                label = "Chờ master xác nhận"
+                label = "Waiting for master confirmation"
             elif d["masterZero"] == 1:
-                label = f"Giữ master yên • {d['zero']}/50 mẫu"
+                label = f"Hold the master still • {d['zero']}/50 samples"
             elif self.zero_unconfirmed:
-                label = "Master chưa xác nhận lấy mốc"
+                label = "Master did not confirm calibration"
             elif d["masterZero"] == 2:
-                label = "Đã lấy mốc master • 50/50"
+                label = "Master zero set • 50/50"
             elif d["masterZero"] == 3:
-                label = "Hết 10 giây. Giữ master yên và kiểm tra encoder."
+                label = "Timed out. Hold the master still and check the encoders."
             elif d["masterZero"] == 4:
-                label = "Đã hủy lấy mốc"
+                label = "Calibration canceled"
             else:
-                label = f"Mốc master • {d['zero']}/50 mẫu"
+                label = f"Master zero • {d['zero']}/50 samples"
             return bool(ready), bool(busy), label
 
     def request_master_zero(self, now=None):
@@ -2462,7 +2467,7 @@ class CanSession:
                                         encoder_gains=d.get("encoderGains", []), follow=bool(follow),
                                         encoder_zero=d.get("encoderZero", []), sample_ms=20,
                                         created_at=datetime.now().astimezone().isoformat(timespec="seconds"))
-            self.trajectory_message = "Chờ master bắt đầu ghi" + (" sau HOME" if follow else "; slave giữ yên")
+            self.trajectory_message = "Waiting for recording" + (" after homing" if follow else " while holding the slave")
             return True
 
     def accept_record_sample(self, sample, now=None):
@@ -2476,12 +2481,12 @@ class CanSession:
                 return
             elapsed = 0 if self.record_origin is None else (tick-self.record_origin) & 0xffffffff
             if self.record_origin is None and sequence != 0:
-                self.stop(); self.trajectory_message = "Thiếu mẫu đầu tiên; đã hủy bản ghi"
+                self.stop(); self.trajectory_message = "Recording canceled because the first sample is missing"
                 return
             if self.record_sequence is not None:
                 previous_time = self.record_samples[-1][0]
                 if ((sequence-self.record_sequence) & 0xffffffff) != 1 or elapsed <= previous_time or elapsed-previous_time > 150:
-                    self.stop(); self.trajectory_message = "Thiếu hoặc sai thứ tự mẫu; đã hủy bản ghi"
+                    self.stop(); self.trajectory_message = "Recording canceled because samples are missing or out of order"
                     return
             if self.record_origin is None:
                 self.record_origin = tick
@@ -2489,10 +2494,10 @@ class CanSession:
             self.record_seen = now
             self.record_state = "RECORDING"
             self.record_samples.append((elapsed, angles))
-            self.trajectory_message = "Đang ghi quỹ đạo"
+            self.trajectory_message = "Recording"
             if len(self.record_samples) >= TRAJECTORY_MAX_SAMPLES or elapsed >= TRAJECTORY_MAX_MS-150:
                 self.finish_recording()
-                self.trajectory_message = "Đã kết thúc ghi tại giới hạn 10 phút / 30000 mẫu"
+                self.trajectory_message = "Recording reached the 10-minute or 30,000-sample limit"
 
     def finish_recording(self):
         with self.lock:
@@ -2500,7 +2505,7 @@ class CanSession:
                 return False
             self.record_state = "DONE"
             self.stop()
-            self.trajectory_message = "Đã kết thúc ghi; đặt tên rồi bấm Lưu"
+            self.trajectory_message = "Recording complete. Name it and click Save."
             return True
 
     def discard_recording(self, saved=False):
@@ -2508,7 +2513,7 @@ class CanSession:
             if self.record_state in ("WAITING", "RECORDING"):
                 return False
             self.record_state = "IDLE"; self.record_samples = []
-            self.trajectory_message = "Đã lưu chương trình trên PC" if saved else "Đã bỏ bản ghi tạm"
+            self.trajectory_message = "Saved on this PC" if saved else "Recording discarded"
             return True
 
     def recording_document(self, name):
@@ -2525,7 +2530,7 @@ class CanSession:
             self.playback = document
             self.play_ticks = [sample[0] for sample in document["samples"]]
             self.play_started = None; self.track_sent_at = 0.0
-            self.trajectory_message = "Về HOME và tới điểm đầu quỹ đạo"
+            self.trajectory_message = "Homing and moving to the first pose"
             return True
 
     def trajectory_snapshot(self):
@@ -2554,7 +2559,7 @@ class CanSession:
                 self.cancel()
                 return self.generation, [b"!\n"]
             if self.record_state == "RECORDING" and now-self.record_seen > 0.2:
-                self.stop(); self.trajectory_message = "Mất mẫu ghi quá 200 ms; đã dừng"
+                self.stop(); self.trajectory_message = "Recording stopped after 200 ms without a sample"
                 self.stop_requested = False
                 return self.generation, [b"!\n"]
             if not self.data or now-self.seen > WATCHDOG:
@@ -2589,18 +2594,18 @@ class CanSession:
                 self.track_sent_at = now
                 if self.data.get("playbackReady") and self.play_started is None:
                     self.play_started = now
-                    self.trajectory_message = "Đang phát quỹ đạo " + self.playback["name"]
+                    self.trajectory_message = "Playing " + self.playback["name"]
                 elapsed = 0 if self.play_started is None else int((now-self.play_started)*1000)
                 pose = trajectory_pose(self.playback["samples"], self.play_ticks, elapsed+40 if self.play_started is not None else 0)
                 result.append(pack(encode_move(pose, 40).decode().strip().replace("MOVE ", "TRACK ", 1)))
                 if self.play_started is not None and elapsed >= self.playback["duration_ms"]:
                     actual = tuple(self.data["angles"][i] for i in (0, 1, 3, 4, 5, 6, 7))
                     if self.data["anglesFresh"] and actual == self.playback["samples"][-1][1]:
-                        self.stop(); self.trajectory_message = "Đã phát xong chương trình"
+                        self.stop(); self.trajectory_message = "Playback complete"
                         self.stop_requested = False
                         return self.generation, [b"!\n"]
                     if elapsed > self.playback["duration_ms"]+5000:
-                        self.stop(); self.trajectory_message = "Không xác nhận được điểm cuối; đã dừng"
+                        self.stop(); self.trajectory_message = "Stopped because the final pose was not confirmed"
                         self.stop_requested = False
                         return self.generation, [b"!\n"]
             if now-self.sent_at < 0.1:
@@ -2796,6 +2801,7 @@ class InternetRobotThread(IoThread):
         self.pending_at = self.last_target = self.last_net_hb = 0.
         self.op = None
         self.remote_started = False
+        self.run_notice_sent = False
         self.start_sent = False
         self.was_running = False
         self.last_reason = "IDLE"
@@ -2862,6 +2868,7 @@ class InternetRobotThread(IoThread):
             self.net_seq = None
         self.op = None
         self.start_sent = self.was_running = self.remote_started = False
+        self.run_notice_sent = False
         self.file_target_received = False
         self.sample = self.src_seq = self.record_base = None
         self.target = (0,)*7
@@ -2919,7 +2926,10 @@ class InternetRobotThread(IoThread):
             elif self.was_running:
                 self.lock_robot("Cầu đã khóa")
             elif new_permit and not old_permit:
-                self.permit_request.set()
+                if self.partner and now-self.peer_at<WATCHDOG and not self.op:
+                    self.permit_request.set()
+                else:
+                    self.write(b"!\n")  # Require a fresh press after peers connect.
         elif not self.master and line.startswith(b"@D1 "):
             fields = list(map(int, can_payload(line).split()[1:]))
             if len(fields) == 6:
@@ -3102,6 +3112,10 @@ class InternetRobotThread(IoThread):
                 self.packet("HB",echo=self.echo)
         if self.op=="RECORD_HOLD":
             return
+        if (self.remote_started and self.g and self.g[3]==2 and not self.g[4] and
+                not self.run_notice_sent and self.src.get("slavePanelRequired") == 0):
+            self.board("RUN_NOTICE")
+            self.run_notice_sent = True
         if self.op in ("ENCODER","RECORD_FOLLOW"):
             if self.sample is None:
                 return
@@ -3145,6 +3159,7 @@ class InternetRobotThread(IoThread):
                      home=g[4],anglesFresh=g[14],angles=g[17:25],slaveTrack=g[13],playbackReady=g[5])
             d["state"]=("LOCKED","STARTING","RUNNING")[g[3]]
         if (source and "buttons" in source) or (g and len(g) == 27):
+            d["slavePanelRequired"] = 1
             d["buttons"] = (dict(source["buttons"]) if source and "buttons" in source else
                             dict(masterStartCount=0, masterStopCount=0, masterStop=0, masterEstop=0))
             if source:
@@ -3160,10 +3175,10 @@ class InternetRobotThread(IoThread):
         if now-self.metrics_at>=.25:
             self.metrics_at=now
             peer="online" if now-self.peer_at<WATCHDOG else "offline"
-            uart="OK" if (source if self.master else g) else "chờ đúng board"
-            rtt=f" • phản hồi {self.rtt*1000:.0f} ms" if self.master and self.rtt is not None else ""
+            uart="OK" if (source if self.master else g) else "Waiting for board"
+            rtt=f" • RTT {self.rtt*1000:.0f} ms" if self.master and self.rtt is not None else ""
             age=f"{(now-self.peer_at)*1000:.0f} ms" if peer=="online" else "—"
-            self.net_status.emit(f"UART {uart} • Peer {peer} ({age}) • Quyền {'đã cấp' if self.permit else 'chưa cấp'}{rtt} • mất pose {self.drop_count}")
+            self.net_status.emit(f"UART {uart} • Peer {peer} ({age}) • {'Permitted' if self.permit else 'Locked'}{rtt} • Drops {self.drop_count}")
 
     def run(self):
         self.sock=self.uart=None
@@ -3237,8 +3252,8 @@ class LocalCameraThread(IoThread):
                 cap = cv2.VideoCapture(self.camera_id, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY)
                 if not cap.isOpened():
                     raise RuntimeError(f"Không mở được camera USB {self.camera_id}")
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             failures = 0
             while not self.stop_event.is_set():
@@ -3246,17 +3261,21 @@ class LocalCameraThread(IoThread):
                     ok, frame = cap.read()
                 else:
                     ok = True
-                    frame = np.zeros((360, 640, 3), dtype=np.uint8)
-                    cv2.putText(frame, "CAMERA DEMO - KHONG PHAI CAMERA THAT", (12, 160), cv2.FONT_HERSHEY_SIMPLEX, .65, (80, 220, 150), 2)
-                    cv2.circle(frame, (int(320+200*math.sin(time.monotonic())), 230), 22, (230, 180, 80), -1)
+                    frame = np.full((720, 1280, 3), (39, 30, 19), dtype=np.uint8)
+                    for x in range(0, 1280, 80):
+                        cv2.line(frame, (x, 0), (x, 719), (58, 48, 36), 1)
+                    for y in range(0, 720, 80):
+                        cv2.line(frame, (0, y), (1279, y), (58, 48, 36), 1)
+                    cv2.putText(frame, "SIMULATED CAMERA", (55, 90), cv2.FONT_HERSHEY_SIMPLEX, 1.15, (221, 221, 221), 2, cv2.LINE_AA)
+                    cv2.circle(frame, (int(640+350*math.sin(time.monotonic())), 385), 34, (226, 172, 52), -1, cv2.LINE_AA)
                 if not ok:
                     failures += 1
                     if failures >= 10:
                         raise RuntimeError("Mất hình camera")
                 else:
                     failures = 0
-                    if frame.shape[1] > 960:
-                        frame = cv2.resize(frame, (960, round(frame.shape[0]*960/frame.shape[1])))
+                    if frame.shape[1] > 1280:
+                        frame = cv2.resize(frame, (1280, round(frame.shape[0]*1280/frame.shape[1])), interpolation=cv2.INTER_AREA)
                     self.frames.put(bgr_to_image(frame))
                 self.stop_event.wait(.04)
         except Exception as exc:
@@ -3280,7 +3299,7 @@ class TrajectoryLibraryWorker(IoThread):
             result = operation() if self.payload is None else operation(self.payload)
             self.result.emit(self.operation, result)
         except (ValueError, OSError, TypeError) as exc:
-            self.message.emit("Quỹ đạo: " + str(exc))
+            self.message.emit("Trajectories: " + str(exc))
 
 
 class CanDemoUart:
@@ -3378,7 +3397,21 @@ class CanWindow(QMainWindow):
         self.setWindowTitle("Robot 6DOF • UART / CAN • Slave")
         self.resize(1400, 920)
         self.setMinimumSize(1000, 720)
-        self.setStyleSheet("QWidget{font-size:13px} QGroupBox{font-weight:600;padding-top:10px} QPushButton{padding:6px} QPlainTextEdit{font-family:Consolas;font-size:12px}")
+        self.setStyleSheet("""
+            QMainWindow, QWidget#dashboard { background: #edf2f8; }
+            QWidget { font-family: 'Segoe UI'; font-size: 13px; color: #172840; }
+            QGroupBox { font-weight: 600; background: #fff; border: 1px solid #cdd8e6;
+                        border-radius: 7px; margin-top: 10px; padding-top: 9px; }
+            QGroupBox::title { subcontrol-origin: margin; left: 9px; padding: 0 4px; }
+            QPushButton { background: #fff; border: 1px solid #aebed1; border-radius: 5px; padding: 6px 12px; }
+            QPushButton:hover { background: #e5effe; border-color: #668caf; }
+            QPushButton:disabled { color: #63748a; background: #e5ebf3; border-color: #d1dbe7; }
+            QPushButton#startControl:enabled { background: #12695a; color: white; font-weight: 700; }
+            QPushButton#stopControl:enabled { background: #b72339; color: white; font-weight: 700; }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: white; min-height: 25px; }
+            QPlainTextEdit { font-family: Consolas; font-size: 12px; background: #fff; }
+            QSplitter::handle { background: #dce5f0; }
+        """)
         self.closing = False
         self.exit_code = 0
         self.smoke_test = smoke_test
@@ -3393,6 +3426,7 @@ class CanWindow(QMainWindow):
         self.last_why = None
         self.last_state = None
         self.last_image = None
+        self.last_image_size = None
         self.frame_time = 0
         self.demo = None
         self.requested_scale = None
@@ -3413,7 +3447,7 @@ class CanWindow(QMainWindow):
             self.asset_worker.finished.connect(self.asset_done)
             self.asset_worker.start()
         if smoke_test:
-            self.com.addItem("Mô phỏng UART101 — không gửi phần cứng", "demo")
+            self.com.addItem("UART simulator (no hardware)", "demo")
             QTimer.singleShot(0, self.toggle_serial)
             self.camera_id.setValue(-1)
             QTimer.singleShot(0, self.toggle_camera)
@@ -3421,121 +3455,149 @@ class CanWindow(QMainWindow):
             QTimer.singleShot(0, self.scan_ports)
 
     def _ui(self, load_viewer):
-        root = QWidget(); layout = QVBoxLayout(root); self.setCentralWidget(root)
-        title = QLabel("ROBOT 6DOF  /  SLAVE CONTROL")
-        title.setStyleSheet("font-size:24px;font-weight:700;color:#1e5e83")
+        root = QWidget(); root.setObjectName("dashboard"); layout = QVBoxLayout(root); self.setCentralWidget(root)
+        layout.setContentsMargins(16, 12, 16, 12)
+        title = QLabel("Robot 6DOF Control")
+        title.setStyleSheet("font-size:25px;font-weight:700;color:#173958")
         layout.addWidget(title)
         row = QHBoxLayout(); layout.addLayout(row)
         self.com = QComboBox(); self.com.setMinimumWidth(230)
-        self.scan_button = QPushButton("Quét COM"); self.scan_button.clicked.connect(self.scan_ports)
-        self.connect_button = QPushButton("Kết nối"); self.connect_button.clicked.connect(self.toggle_serial)
+        self.scan_button = QPushButton("Scan ports"); self.scan_button.clicked.connect(self.scan_ports)
+        self.connect_button = QPushButton("Connect"); self.connect_button.clicked.connect(self.toggle_serial)
         self.net_role=QComboBox()
-        for label,role in (("Cục bộ","local"),("Internet – Master","master"),("Internet – Slave","slave")):
+        for label,role in (("Local","local"),("Internet – Master","master"),("Internet – Slave","slave")):
             self.net_role.addItem(label,role)
         row.addWidget(self.net_role)
         self.net_panel=QWidget(); netrow=QHBoxLayout(self.net_panel);netrow.setContentsMargins(0,0,0,0)
-        self.net_bind=QLineEdit();self.net_bind.setPlaceholderText("IP Tailscale máy này")
-        self.net_peer=QLineEdit();self.net_peer.setPlaceholderText("IP Tailscale máy kia")
+        self.net_bind=QLineEdit();self.net_bind.setPlaceholderText("This PC's Tailscale IP")
+        self.net_peer=QLineEdit();self.net_peer.setPlaceholderText("Peer Tailscale IP")
         self.net_port=QSpinBox();self.net_port.setRange(1024,65534);self.net_port.setValue(NET_PORT)
-        self.net_arm=QPushButton("Cho phép chạy tại Slave")
-        self.log_com=QComboBox();self.log_com.addItem("Log Uno B (tùy chọn)",None)
+        self.net_arm=QPushButton("Grant permission")
+        self.log_com=QComboBox();self.log_com.addItem("Uno B log (optional)",None)
         self.net_arm.clicked.connect(self.permit_internet)
         self.net_note=QLabel()
         for w in (self.net_bind,self.net_peer,self.net_port,self.log_com,self.net_arm,self.net_note):netrow.addWidget(w)
         layout.addWidget(self.net_panel)
         self.net_role.currentIndexChanged.connect(self.role_changed)
         self.role_changed()
-        self.connection_label = QLabel("115200 / 8N1 • chưa kết nối")
+        self.connection_label = QLabel("Disconnected")
         for w in (self.com, self.scan_button, self.connect_button, self.connection_label): row.addWidget(w)
-        row.addStretch()
+        row.addStretch(1)
         control = QHBoxLayout(); layout.addLayout(control)
         self.mode = QComboBox()
-        for text, mode in (("Theo 7 encoder", "ENCODER"), ("Test góc thủ công", "MANUAL"), ("Test tự động ±10° / kẹp ±5°", "AUTO")):
+        for text, mode in (("Follow master", "ENCODER"), ("Manual jog", "MANUAL"), ("Automatic test", "AUTO")):
             self.mode.addItem(text, mode)
         self.start_button = QPushButton("START"); self.start_button.clicked.connect(self.start_robot)
-        self.stop_button = QPushButton("DỪNG KHẨN CẤP / STOP"); self.stop_button.clicked.connect(self.stop_robot)
-        self.stop_button.setMinimumHeight(54)
-        self.stop_button.setStyleSheet("background:#ce3346;color:white;font-size:20px;font-weight:bold;padding:12px")
-        for w in (self.mode, self.start_button, self.stop_button): control.addWidget(w)
+        self.stop_button = QPushButton("STOP"); self.stop_button.clicked.connect(self.stop_robot)
+        self.start_button.setObjectName("startControl")
+        self.stop_button.setObjectName("stopControl")
+        self.stop_button.setMinimumHeight(40)
+        self.stop_button.setMinimumWidth(180)
+        self.start_button.setMinimumHeight(40)
+        control.addWidget(self.mode, 1)
+        control.addWidget(self.start_button)
+        control.addWidget(self.stop_button)
         zero_row = QHBoxLayout()
         layout.addLayout(zero_row)
-        self.master_zero_button = QPushButton("Lấy lại mốc master")
+        self.master_zero_button = QPushButton("Zero master")
         self.master_zero_button.setEnabled(False)
-        self.master_zero_button.setToolTip("Đặt tay master ở tư thế HOME, bấm nút rồi giữ yên tới khi đủ 50 mẫu.")
+        self.master_zero_button.setToolTip("Put the master arm at HOME and keep it still until all 50 samples are collected.")
         self.master_zero_button.clicked.connect(self.zero_master)
-        self.master_zero_label = QLabel("Chờ dữ liệu master")
+        self.master_zero_label = QLabel("Waiting for master data")
         self.master_zero_label.setWordWrap(True)
         zero_row.addWidget(self.master_zero_button)
         zero_row.addWidget(self.master_zero_label, 1)
-        self.status = QLabel("Chưa có dữ liệu UART101"); self.status.setWordWrap(True); layout.addWidget(self.status)
-        self.cause = QLabel("Nguyên nhân dừng đầu tiên: —"); self.cause.setWordWrap(True); layout.addWidget(self.cause)
-        self.button_status = QLabel("Nút vật lý • chờ dữ liệu")
+        self.status = QLabel("Connect to the controller to see its status."); self.status.setWordWrap(True); layout.addWidget(self.status)
+        self.cause = QLabel("Last stop reason: —"); self.cause.setWordWrap(True); layout.addWidget(self.cause)
+        self.button_status = QLabel("Physical controls • Waiting for data")
         self.button_status.setWordWrap(True)
         layout.addWidget(self.button_status)
         split = QSplitter(Qt.Horizontal); layout.addWidget(split, 1)
-        left = QWidget(); ll = QVBoxLayout(left); split.addWidget(left)
-        self.viewer_label = QLabel("Mô hình SLAVE từ STEP • góc lệnh PWM, không phải góc đo thực")
-        self.viewer_label.setWordWrap(True); ll.addWidget(self.viewer_label)
+        views = QSplitter(Qt.Vertical)
+        views.setChildrenCollapsible(False)
+        split.addWidget(views)
+        camera_panel = QGroupBox("Live camera")
+        camera_layout = QVBoxLayout(camera_panel)
+        self.camera_view = QLabel("Camera off")
+        self.camera_view.setAlignment(Qt.AlignCenter)
+        self.camera_view.setMinimumHeight(180)
+        self.camera_view.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.camera_view.setStyleSheet("background:#132030;color:#d7e3f1;border-radius:5px")
+        camera_layout.addWidget(self.camera_view, 1)
+        camrow = QHBoxLayout()
+        camera_layout.addLayout(camrow)
+        self.camera_id_label = QLabel("Camera ID")
+        self.camera_id = QSpinBox(); self.camera_id.setRange(-1, 15)
+        self.camera_id.setToolTip("Choose a USB camera index. -1 shows a simulated feed.")
+        self.camera_button = QPushButton("Start camera")
+        self.camera_button.clicked.connect(self.toggle_camera)
+        self.camera_info = QLabel("Off")
+        for widget in (self.camera_id_label, self.camera_id, self.camera_button):
+            camrow.addWidget(widget)
+        camrow.addStretch(1)
+        camrow.addWidget(self.camera_info)
+        views.addWidget(camera_panel)
+        model_panel = QGroupBox("3D robot preview")
+        model_layout = QVBoxLayout(model_panel)
         if load_viewer:
             self.web_view = QWebEngineView(); page = MoveViewerPage(self.web_view); self.web_view.setPage(page)
             self.handler = MoveViewerHandler(page.profile()); page.profile().installUrlSchemeHandler(b"robotview", self.handler)
             self.web_view.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
             self.web_view.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessFileUrls, False)
-            self.web_view.loadFinished.connect(lambda ok: self.log("Mô hình tải xong" if ok else "Lỗi tải mô hình"))
-            ll.addWidget(self.web_view, 1)
-        self.camera_view = QLabel("Camera USB chưa bật"); self.camera_view.setAlignment(Qt.AlignCenter)
-        self.camera_view.setMinimumHeight(180); self.camera_view.setMaximumHeight(270)
-        self.camera_view.setStyleSheet("background:#172631;color:#b9cad4")
-        ll.addWidget(self.camera_view)
-        camrow = QHBoxLayout(); ll.addLayout(camrow)
-        camrow.addWidget(QLabel("Camera ID (0, 1…; -1: demo)"))
-        self.camera_id = QSpinBox(); self.camera_id.setRange(-1, 15); camrow.addWidget(self.camera_id)
-        self.camera_button = QPushButton("Bật camera"); self.camera_button.clicked.connect(self.toggle_camera); camrow.addWidget(self.camera_button)
-        right = QWidget(); right_layout = QVBoxLayout(right); split.addWidget(right); split.setSizes([850, 500])
+            self.web_view.loadFinished.connect(lambda ok: self.log("3D preview ready" if ok else "Failed to load the 3D preview"))
+            self.web_view.setMinimumHeight(150)
+            model_layout.addWidget(self.web_view, 1)
+        views.addWidget(model_panel)
+        views.setSizes([445, 220])
+        views.setStretchFactor(0, 3)
+        views.setStretchFactor(1, 1)
+        right = QWidget(); right_layout = QVBoxLayout(right); split.addWidget(right); split.setSizes([890, 490])
+        right_layout.setContentsMargins(6, 0, 0, 0)
         tabs = QTabWidget(); right_layout.addWidget(tabs, 1)
         control_page = QWidget(); rl = QVBoxLayout(control_page)
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(control_page)
-        tabs.addTab(scroll, "Điều khiển")
-        scale_box = QGroupBox("Biên độ encoder kẹp")
+        tabs.addTab(scroll, "Controls")
+        scale_box = QGroupBox("Gripper gain")
         scale_layout = QVBoxLayout(scale_box)
         scale_row = QHBoxLayout()
         self.gripper_scale = QDoubleSpinBox()
         self.gripper_scale.setRange(0.1, 10.0); self.gripper_scale.setDecimals(2)
         self.gripper_scale.setSingleStep(0.1); self.gripper_scale.setValue(1.0)
         self.gripper_scale.setPrefix("× ")
-        self.scale_button = QPushButton("Áp dụng scale")
+        self.scale_button = QPushButton("Apply gain")
         self.scale_button.setEnabled(False); self.scale_button.clicked.connect(self.apply_gripper_scale)
         scale_row.addWidget(self.gripper_scale); scale_row.addWidget(self.scale_button)
         scale_layout.addLayout(scale_row)
-        self.scale_status = QLabel("Chờ master xác nhận hệ số đang áp dụng.")
+        self.scale_status = QLabel("Waiting for the current gain")
         self.scale_status.setWordWrap(True); scale_layout.addWidget(self.scale_status)
-        scale_note = QLabel("×3: bóp 10° → lệnh kẹp khoảng 30°, tới giới hạn góc. Reset master đưa scale về ×1.")
-        scale_note.setWordWrap(True); scale_layout.addWidget(scale_note)
+        self.gripper_scale.setToolTip("A gain of ×3 maps 10° at the master to a 30° command, within joint limits.")
         rl.addWidget(scale_box)
-        self.pose_box = QGroupBox("Test thủ công • 1°/40 ms • J2 = J1"); form = QGridLayout(self.pose_box)
+        self.pose_box = QGroupBox("Manual joints • J2 follows J1"); form = QGridLayout(self.pose_box)
         self.spins = []
         for i, ((joint, name, _, _), (lo, hi)) in enumerate(zip(MOVE_JOINTS, CAN_LIMITS)):
-            form.addWidget(QLabel(f"J{joint}  {name.split(' / ')[-1]}"), i, 0)
+            form.addWidget(QLabel(f"J{joint}  {name.split(' / ')[0]}"), i, 0)
             slider = QSlider(Qt.Horizontal); slider.setRange(lo, hi)
             spin = QSpinBox(); spin.setRange(lo, hi); spin.setSuffix("°")
             slider.valueChanged.connect(spin.setValue); spin.valueChanged.connect(slider.setValue)
             spin.valueChanged.connect(self.pose_edited); self.spins.append(spin)
             form.addWidget(slider, i, 1); form.addWidget(spin, i, 2)
-        self.home_button = QPushButton("Về HOME (0°)"); self.home_button.clicked.connect(self.home_pose); form.addWidget(self.home_button, 7, 0, 1, 3)
+        self.home_button = QPushButton("Send slave to HOME (0°)"); self.home_button.clicked.connect(self.home_pose); form.addWidget(self.home_button, 7, 0, 1, 3)
         rl.addWidget(self.pose_box)
         self.angle_labels = []
-        grid = QGridLayout()
-        for j, heading in enumerate(("Encoder", "Từ trường", "Đích", "PWM slave")): grid.addWidget(QLabel(heading), 0, j)
+        telemetry = QWidget()
+        grid = QGridLayout(telemetry)
+        for j, heading in enumerate(("Encoder", "Sensor", "Target", "Slave command")): grid.addWidget(QLabel(heading), 0, j)
         for i in range(7):
             labels = [QLabel(f"E{i+1}"), QLabel("—"), QLabel("—"), QLabel("—")]
             self.angle_labels.append(labels)
             for j, label in enumerate(labels): grid.addWidget(label, i+1, j)
-        rl.addLayout(grid)
+        grid.setRowStretch(8, 1)
         self.build_trajectory_ui(tabs)
+        tabs.addTab(telemetry, "Telemetry")
         self.log_view = QPlainTextEdit(); self.log_view.setReadOnly(True); self.log_view.setMaximumBlockCount(600)
-        self.log_view.setMaximumHeight(160)
-        right_layout.addWidget(QLabel("Log master / lệnh / nguyên nhân dừng")); right_layout.addWidget(self.log_view)
-        note = QLabel("Mở COM không chạy robot. STOP giữ mục tiêu PWM cuối, không cắt nguồn servo. Đặt robot gần HOME trước START.")
+        self.log_view.setMaximumHeight(128)
+        right_layout.addWidget(QLabel("Activity log")); right_layout.addWidget(self.log_view)
+        note = QLabel("Place the robot near HOME before starting. STOP holds the last servo command.")
         note.setWordWrap(True); layout.addWidget(note)
 
     def log(self, text):
@@ -3543,35 +3605,35 @@ class CanWindow(QMainWindow):
         self.log_view.appendPlainText(time.strftime("%H:%M:%S") + "  " + text)
 
     def build_trajectory_ui(self, tabs):
-        page = QWidget(); layout = QVBoxLayout(page); tabs.addTab(page, "Quỹ đạo")
+        page = QWidget(); layout = QVBoxLayout(page); tabs.addTab(page, "Trajectories")
         self.trajectory_tabs = tabs
         self.program_name = QLineEdit(); self.program_name.setMaxLength(80)
-        self.program_name.setPlaceholderText("Tên chương trình quỹ đạo")
+        self.program_name.setPlaceholderText("Program name")
         layout.addWidget(self.program_name)
-        self.record_follow = QCheckBox("Slave chạy theo trong lúc ghi")
+        self.record_follow = QCheckBox("Move slave during recording")
         layout.addWidget(self.record_follow)
-        note = QLabel("Bỏ chọn để slave giữ yên. Ghi góc lệnh master mỗi 20 ms, gồm cả kẹp; tối đa 10 phút.")
+        note = QLabel("Record master commands every 20 ms, including the gripper. Maximum duration is 10 minutes.")
         note.setWordWrap(True); layout.addWidget(note)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.record_button = QPushButton("START ghi"); self.record_button.clicked.connect(self.start_recording)
-        self.finish_record_button = QPushButton("Kết thúc ghi"); self.finish_record_button.clicked.connect(self.finish_recording)
+        self.record_button = QPushButton("Record"); self.record_button.clicked.connect(self.start_recording)
+        self.finish_record_button = QPushButton("Finish recording"); self.finish_record_button.clicked.connect(self.finish_recording)
         row.addWidget(self.record_button); row.addWidget(self.finish_record_button)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.save_record_button = QPushButton("Lưu"); self.save_record_button.clicked.connect(self.save_recording)
-        self.discard_record_button = QPushButton("Bỏ bản ghi"); self.discard_record_button.clicked.connect(self.discard_recording)
+        self.save_record_button = QPushButton("Save"); self.save_record_button.clicked.connect(self.save_recording)
+        self.discard_record_button = QPushButton("Discard recording"); self.discard_record_button.clicked.connect(self.discard_recording)
         row.addWidget(self.save_record_button); row.addWidget(self.discard_record_button)
-        self.trajectory_status = QLabel("Chưa có bản ghi"); self.trajectory_status.setWordWrap(True)
+        self.trajectory_status = QLabel("No recording"); self.trajectory_status.setWordWrap(True)
         layout.addWidget(self.trajectory_status)
-        layout.addWidget(QLabel("Chương trình đã lưu trên PC"))
+        layout.addWidget(QLabel("Saved programs"))
         self.programs = QComboBox(); layout.addWidget(self.programs)
         self.program_info = QLabel(str(self.library_directory)); self.program_info.setWordWrap(True)
         layout.addWidget(self.program_info)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.play_button = QPushButton("Chạy quỹ đạo"); self.play_button.clicked.connect(self.play_program)
-        self.delete_program_button = QPushButton("Xóa chương trình"); self.delete_program_button.clicked.connect(self.delete_program)
-        self.refresh_program_button = QPushButton("Làm mới"); self.refresh_program_button.clicked.connect(self.refresh_programs)
+        self.play_button = QPushButton("Play"); self.play_button.clicked.connect(self.play_program)
+        self.delete_program_button = QPushButton("Delete program"); self.delete_program_button.clicked.connect(self.delete_program)
+        self.refresh_program_button = QPushButton("Refresh"); self.refresh_program_button.clicked.connect(self.refresh_programs)
         for button in (self.play_button, self.delete_program_button, self.refresh_program_button): row.addWidget(button)
-        note = QLabel("Phát lại sẽ về HOME, tới điểm đầu rồi chạy một lượt. Nút STOP dùng chung ở phía trên.")
+        note = QLabel("Playback homes the slave, moves to the first pose, and plays the program once.")
         note.setWordWrap(True); layout.addWidget(note); layout.addStretch()
 
     def library_request(self, operation, payload=None):
@@ -3603,36 +3665,36 @@ class CanWindow(QMainWindow):
             items, invalid = result
             selected = self.programs.currentData(); self.programs.clear()
             for item in items:
-                self.programs.addItem(f'{item["name"]} • {item["duration_ms"]/1000:.1f}s • {item["samples"]} mẫu', item["id"])
+                self.programs.addItem(f'{item["name"]} • {item["duration_ms"]/1000:.1f}s • {item["samples"]} samples', item["id"])
             index = self.programs.findData(selected)
             if index >= 0: self.programs.setCurrentIndex(index)
-            self.program_info.setText(f"{len(items)} chương trình • " + str(self.library_directory))
-            if invalid: self.log(f"Bỏ qua {invalid} tệp quỹ đạo lỗi định dạng")
+            self.program_info.setText(f"{len(items)} programs • " + str(self.library_directory))
+            if invalid: self.log(f"Skipped {invalid} invalid program files")
         elif operation == "save":
             self.session.discard_recording(saved=True); self.library_pending_refresh = True
-            self.log("Đã lưu chương trình quỹ đạo trên PC")
+            self.log("Program saved on this PC")
         elif operation == "delete":
-            self.library_pending_refresh = True; self.log("Đã xóa chương trình được chọn")
+            self.library_pending_refresh = True; self.log("Program deleted")
         elif operation == "load":
             with self.session.lock:
                 valid_request = self.library_play_generation == self.session.generation
                 started = valid_request and self.session.play_trajectory(result)
             self.library_play_generation = None
             if started:
-                self.log("Đã yêu cầu phát quỹ đạo " + result["name"])
-            elif not valid_request: self.log("Đã hủy yêu cầu phát sau STOP hoặc thay đổi kết nối")
-            else: self.log("Chưa thể phát: cần slave đã khóa, firmware quỹ đạo mới và không có bản ghi chưa lưu")
+                self.log("Playback requested: " + result["name"])
+            elif not valid_request: self.log("Playback request canceled after a stop or connection change")
+            else: self.log("Playback needs a locked slave, compatible firmware, and no unsaved recording")
 
     def start_recording(self):
         self.debounce.stop()
         if not self.program_name.text().strip():
-            self.program_name.setFocus(); self.log("Nhập tên chương trình trước khi ghi"); return
+            self.program_name.setFocus(); self.log("Enter a program name before recording"); return
         if self.session.start_recording(self.record_follow.isChecked()):
-            self.log("Đã yêu cầu ghi quỹ đạo; " + ("slave chạy theo sau HOME" if self.record_follow.isChecked() else "slave giữ yên"))
-        else: self.log("Chưa thể ghi: kiểm tra master đã zero, slave đã khóa và firmware hỗ trợ quỹ đạo")
+            self.log("Recording requested. " + ("Slave follows after homing." if self.record_follow.isChecked() else "Slave holds position."))
+        else: self.log("Recording needs a zeroed master, locked robot, and compatible firmware")
 
     def finish_recording(self):
-        if not self.session.finish_recording(): self.log("Chưa có đủ mẫu để kết thúc bản ghi")
+        if not self.session.finish_recording(): self.log("Wait for more samples before finishing")
 
     def discard_recording(self):
         self.session.discard_recording()
@@ -3649,7 +3711,7 @@ class CanWindow(QMainWindow):
 
     def delete_program(self):
         identifier = self.programs.currentData()
-        if identifier and QMessageBox.question(self, "Xóa chương trình", "Xóa chương trình quỹ đạo đang chọn khỏi PC?") == QMessageBox.Yes:
+        if identifier and QMessageBox.question(self, "Delete program", "Delete the selected program from this PC?") == QMessageBox.Yes:
             self.library_request("delete", identifier)
 
     def scan_ports(self):
@@ -3660,7 +3722,7 @@ class CanWindow(QMainWindow):
     def set_ports(self, ports):
         old = self.com.currentData(); self.com.clear()
         log_port=self.log_com.currentData()
-        self.log_com.clear();self.log_com.addItem("Log Uno B (tùy chọn)",None)
+        self.log_com.clear();self.log_com.addItem("Uno B log (optional)",None)
         for device,description in ports:self.log_com.addItem("Log "+device,device)
         self.log_com.setCurrentIndex(max(0,self.log_com.findData(log_port)))
         for device, description in ports: self.com.addItem(f"{device} — {description}", device)
@@ -3693,14 +3755,14 @@ class CanWindow(QMainWindow):
                 if bind==peer or any(ip not in tailnet and not ip.is_loopback for ip in (bind,peer)):
                     raise ValueError
             except ValueError:
-                self.log("Cần hai IPv4 Tailscale khác nhau (hoặc loopback để test)")
+                self.log("Enter two distinct Tailscale IPv4 addresses, or loopback addresses for testing")
                 return
             self.serial_worker=InternetRobotThread(role,port,str(bind),str(peer),self.net_port.value(),self.session)
             self.serial_worker.net_status.connect(self.net_note.setText)
             if role=="slave" and self.log_com.currentData():
                 if self.log_com.currentData()==port or self.uno_log_worker:
                     self.serial_worker=None
-                    self.log("Chọn COM log Uno B khác COM cầu A và đợi cổng cũ đóng")
+                    self.log("Select a different port for Uno B logging and wait for the old port to close")
                     return
                 self.uno_log_worker=UnoLogThread(self.log_com.currentData())
                 self.uno_log_worker.message.connect(self.log)
@@ -3722,7 +3784,7 @@ class CanWindow(QMainWindow):
         self.net_panel.setVisible(role!="local")
         self.net_arm.setVisible(role=="slave")
         self.log_com.setVisible(role=="slave")
-        self.net_note.setText("COM của cầu Uno A" if role=="slave" else "COM của ESP32-S3")
+        self.net_note.setText("Nano A serial port" if role=="slave" else "ESP32-S3 serial port")
 
     def permit_internet(self):
         if isinstance(self.serial_worker,InternetRobotThread) and not self.serial_worker.master:
@@ -3733,7 +3795,7 @@ class CanWindow(QMainWindow):
         if worker and not self.closing:worker.deleteLater()
 
     def connection_changed(self, online):
-        self.connect_button.setText("Ngắt kết nối" if online else "Kết nối")
+        self.connect_button.setText("Disconnect" if online else "Connect")
         self.connect_button.setEnabled(not self.closing and online)
         if not online:
             self.debounce.stop(); self.requested_scale = None
@@ -3751,28 +3813,28 @@ class CanWindow(QMainWindow):
         self.debounce.stop()
         if self.session.start(self.mode.currentData()):
             self.home_pose(send=False)
-            self.log("Đã yêu cầu START; chờ master xác nhận / HOME")
+            self.log("Start requested • waiting for homing")
         else:
-            self.log("Chưa thể START: kiểm tra dữ liệu mới, CAN, PWM, trạng thái khóa; chế độ encoder cần zero 50/50")
+            self.log("Start blocked. Check link status, slave permission and master zero.")
 
     def zero_master(self):
         if self.net_role.currentData() != "slave" and self.session.request_master_zero():
-            self.log("Đã yêu cầu lấy lại mốc. Giữ tay master yên ở HOME.")
+            self.log("Zero requested. Hold the master arm still at HOME.")
 
     def stop_robot(self):
         self.debounce.stop(); self.requested_scale = None
         if isinstance(self.serial_worker,InternetRobotThread):
             self.serial_worker.halt_request.set()
-        self.session.stop(); self.log("Đã yêu cầu STOP; chờ trạng thái LOCKED từ master")
+        self.session.stop(); self.log("Stop requested • waiting for lock confirmation")
 
     def apply_gripper_scale(self):
         value = self.gripper_scale.value()
         if self.session.set_gripper_scale(value):
             d, _, _, _ = self.session.snapshot()
             self.requested_scale = (value, d["boot"], d["epoch"])
-            self.log(f"Đã yêu cầu scale encoder kẹp ×{value:.2f}; chờ master xác nhận")
+            self.log(f"Requested gripper gain ×{value:.2f}. Waiting for confirmation.")
         else:
-            self.log("Chưa gửi scale: cần dữ liệu UART mới và firmware master hỗ trợ scale kẹp")
+            self.log("Changing gain needs fresh UART data and compatible master firmware")
 
     def pose_edited(self):
         if not self.closing: self.debounce.start()
@@ -3792,25 +3854,62 @@ class CanWindow(QMainWindow):
         if self.camera_worker:
             self.camera_worker.stop(); self.camera_button.setEnabled(False); return
         net=self.serial_worker
+        if self.net_role.currentData() != "local" and not isinstance(net, InternetRobotThread):
+            self.log("Connect the Internet session before starting video.")
+            return
         if isinstance(net,InternetRobotThread):
             video_port=net.peer[1]+1
             if net.master:
                 self.camera_worker=VideoReceiveThread(net.video_state,self.frames,net.peer[0],video_port,net.bind[0])
             elif net.partner:
                 self.camera_worker=CameraThread(net.video_state,self.frames,net.peer[0],video_port,
-                    bytes.fromhex(net.nonce),self.camera_id.value(),65,12,640,net.bind[0])
+                    bytes.fromhex(net.nonce),self.camera_id.value(),82,12,1280,net.bind[0],capture_height=720)
             else:
-                self.log("Chờ kết nối Master trước khi bật video từ xa");return
+                self.log("Wait for the master to connect before streaming video");return
         else:self.camera_worker = LocalCameraThread(self.camera_id.value(), self.frames)
+        self.frames.take()
+        self.frame_time = 0
+        self.last_image = self.last_image_size = None
+        self.camera_view.setText("Waiting for video…")
+        self.camera_info.setText("Connecting")
         self.camera_worker.message.connect(self.log); self.camera_worker.finished.connect(self.camera_done)
-        self.camera_id.setEnabled(False); self.camera_button.setText("Tắt camera"); self.camera_worker.start()
+        self.camera_id.setEnabled(False); self.camera_button.setText("Stop video"); self.camera_worker.start()
 
     def camera_done(self):
         w, self.camera_worker = self.camera_worker, None
         if w and not self.closing: w.deleteLater()
         if not self.closing:
-            self.camera_id.setEnabled(True); self.camera_button.setEnabled(True); self.camera_button.setText("Bật camera")
-            self.camera_view.clear(); self.camera_view.setText("Camera đã dừng"); self.last_image = None
+            self.camera_id.setEnabled(True); self.camera_button.setEnabled(True); self.camera_button.setText("Start camera")
+            self.camera_view.setText("Camera off")
+            self.camera_info.setText("Off")
+            self.last_image = self.last_image_size = None
+
+    def refresh_camera(self, now):
+        frame, captured_at = self.frames.take()
+        if not self.camera_worker:
+            return
+        if frame is not None and now-captured_at < 1.0:
+            self.last_image = frame
+            self.frame_time = captured_at
+            self.camera_info.setText(f"{frame.width()} × {frame.height()}")
+        if self.last_image is None:
+            return
+        if now-self.frame_time >= 1.0:
+            self.last_image = self.last_image_size = None
+            self.camera_view.setText("Waiting for fresh video…")
+            self.camera_info.setText("No recent frames")
+            return
+        viewport = self.camera_view.size()
+        if frame is None and viewport == self.last_image_size:
+            return
+        self.last_image_size = viewport
+        ratio = self.camera_view.devicePixelRatioF()
+        target = viewport * ratio
+        pixmap = QPixmap.fromImage(self.last_image)
+        if pixmap.width() > target.width() or pixmap.height() > target.height():
+            pixmap = pixmap.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        pixmap.setDevicePixelRatio(ratio)
+        self.camera_view.setPixmap(pixmap)
 
     def load_asset(self, html):
         if not self.closing:
@@ -3826,16 +3925,24 @@ class CanWindow(QMainWindow):
         fresh = d is not None and time.monotonic()-seen <= WATCHDOG
         zero_ready, zero_busy, zero_label = self.session.master_zero_status()
         slave_role = self.net_role.currentData() == "slave"
+        remote_camera = self.net_role.currentData() == "master"
+        self.camera_id_label.setVisible(not remote_camera)
+        self.camera_id.setVisible(not remote_camera)
+        if not self.camera_worker:
+            self.camera_button.setText("View slave camera" if remote_camera else "Start camera")
         buttons = d.get("buttons") if fresh else None
+        self.net_arm.setVisible(slave_role and not buttons)
         if buttons:
-            local = ("Master dừng khẩn" if buttons["masterEstop"] else
-                     "Master STOP" if buttons["masterStop"] else "Master sẵn sàng")
-            remote = ("Chờ trạng thái nút slave" if not buttons["slaveButtonsFresh"] else
-                      "Slave dừng khẩn" if buttons["slaveEstop"] else
-                      "Slave đã cho phép" if buttons["slavePermit"] else "Chờ bấm CHO PHÉP ở slave")
-            self.button_status.setText(remote if slave_role else f"Nút vật lý • {local} • {remote}")
+            local = ("Master emergency stop" if buttons["masterEstop"] else
+                     "Master STOP" if buttons["masterStop"] else "Master ready")
+            remote = ("Waiting for Nano panel" if not buttons["slaveButtonsFresh"] else
+                      "Nano emergency stop" if buttons["slaveEstop"] else
+                      "Slave permission granted" if buttons["slavePermit"] else "Press PERMIT on Nano")
+            self.button_status.setText(remote if slave_role else
+                                       f"Physical controls • {local} • {remote}" if d.get("slavePanelRequired", True) else
+                                       f"Physical controls • {local}")
         else:
-            self.button_status.setText("Nút vật lý • chờ dữ liệu" if not fresh else "Firmware chưa báo trạng thái nút vật lý")
+            self.button_status.setText("Physical controls • Waiting for data" if not fresh else "Physical controls unavailable in this firmware")
         self.master_zero_button.setVisible(not slave_role)
         self.master_zero_label.setVisible(not slave_role)
         self.master_zero_button.setEnabled(zero_ready and not slave_role)
@@ -3853,7 +3960,7 @@ class CanWindow(QMainWindow):
         self.play_button.setEnabled(bool(trajectory_ready and d.get("slaveTrack") and not lease and self.programs.count() and record_state != "DONE" and not library_busy))
         self.delete_program_button.setEnabled(bool(self.programs.count() and not lease and not library_busy))
         self.refresh_program_button.setEnabled(not library_busy)
-        self.trajectory_status.setText(f"{trajectory_message}\n{sample_count} mẫu • {record_duration/1000:.2f}s")
+        self.trajectory_status.setText(f"{trajectory_message}\n{sample_count} samples • {record_duration/1000:.2f}s")
         if trajectory_message != self.last_trajectory_message:
             self.last_trajectory_message = trajectory_message
             self.log(trajectory_message)
@@ -3862,17 +3969,19 @@ class CanWindow(QMainWindow):
             if self.requested_scale and self.requested_scale[1:] != (d["boot"], d["epoch"]):
                 self.requested_scale = None
             if self.requested_scale and abs(current_scale-self.requested_scale[0]) < 0.005:
-                self.log(f"Master đã áp dụng scale encoder kẹp ×{current_scale:.2f}")
+                self.log(f"Master applied gripper gain ×{current_scale:.2f}")
                 self.requested_scale = None
-            suffix = " • đang chờ hệ số mới" if self.requested_scale else ""
-            self.scale_status.setText(f"Master đang áp dụng ×{current_scale:.2f}" + suffix)
+            suffix = " • waiting for confirmation" if self.requested_scale else ""
+            self.scale_status.setText(f"Current gain ×{current_scale:.2f}" + suffix)
         else:
             self.requested_scale = None
-            self.scale_status.setText("Cần nạp master UART mới hỗ trợ scale kẹp." if fresh else "Chưa có dữ liệu scale mới từ master.")
-        self.connection_label.setText("● UART101 đang cập nhật" if fresh else "● Chưa có dữ liệu mới / mất kết nối")
+            self.scale_status.setText("Update master firmware to adjust gain." if fresh else "Waiting for master gain.")
+        self.connection_label.setText("● Controller online" if fresh else "○ Waiting for controller")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
         if buttons:
-            ready = ready and not (buttons["masterStop"] or buttons["masterEstop"] or buttons["slaveEstop"]) and buttons["slaveButtonsFresh"] and buttons["slavePermit"]
+            ready = ready and not (buttons["masterStop"] or buttons["masterEstop"])
+            if d.get("slavePanelRequired", True):
+                ready = ready and not buttons["slaveEstop"] and buttons["slaveButtonsFresh"] and buttons["slavePermit"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
         self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not zero_busy and not slave_role)); self.stop_button.setEnabled(self.session.online)
         if self.session.take_physical_start(time.monotonic()) and self.start_button.isEnabled():
@@ -3886,12 +3995,15 @@ class CanWindow(QMainWindow):
         self.mode.setEnabled(not lease and (not fresh or d["state"] == "LOCKED"))
         self.pose_box.setEnabled(bool(fresh and lease and not waiting and d["source"] == "MANUAL" and not d["home"]))
         if fresh:
-            self.status.setText(f'{d["state"]} • {d["source"]} • CAN 0x{d["err"]:02X} • slave={d["slave"]} PWM={d["pwm"]} • zero {d["zero"]}/50' + (' • ĐANG VỀ/GIỮ HOME' if d["home"] else ''))
-            self.cause.setText("Nguyên nhân dừng đầu tiên: " + d["why"])
+            movement = "Homing" if d["home"] else d["state"].title()
+            can_status = f'CAN fault 0x{d["err"]:02X}' if d["err"] else "CAN online" if d["can"] else "CAN offline"
+            slave_status = "Slave offline" if not d["slave"] else "Slave ready" if d["pwm"] else "Slave PWM fault"
+            self.status.setText(f"{movement}  •  {can_status}  •  {slave_status}")
+            self.cause.setText("Last stop reason: " + ("—" if d["why"] in ("NONE", "BOOT") else d["why"]))
             if self.last_why != d["why"] or self.last_state != d["state"]:
                 self.log(self.status.text() + " • " + d["why"]); self.last_why = d["why"]; self.last_state = d["state"]
         else:
-            self.status.setText("DỮ LIỆU CŨ — chưa xác nhận trạng thái hiện tại; không cho START")
+            self.status.setText("Start unavailable until fresh controller data arrives.")
         for i, labels in enumerate(self.angle_labels):
             j = (0, 1, 3, 4, 5, 6, 7)[i]
             labels[0].setText(f'E{i+1}: {d["raw"][i]*360/4096:.1f}°' if fresh and d["valid"][i] != 1 else f'E{i+1}: —')
@@ -3909,10 +4021,7 @@ class CanWindow(QMainWindow):
                     if not self.viewer_ready: LOG.info("SLAVE_VIEWER %s", result)
                     self.viewer_ready = result.get("webgl") and result.get("sizes", [0,0])[0] > 400; self.viewer_pose = result.get("angles")
             self.web_view.page().runJavaScript(script, done)
-        frame, frame_at = self.frames.take()
-        if frame is not None:
-            self.last_image = frame; self.frame_time = time.monotonic()
-            self.camera_view.setPixmap(QPixmap.fromImage(frame).scaled(self.camera_view.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self.refresh_camera(time.monotonic())
 
     def closeEvent(self, event):
         event.ignore()
@@ -3933,7 +4042,7 @@ SLAVE_VIEWER_TEMPLATE = r'''<!doctype html><html><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;overflow:hidden;background:#172631;color:#dce8ee;font:13px system-ui}canvas{width:100%;height:100%;display:block}
 #stage{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%}#status{position:absolute;top:12px;left:12px;background:#13202ddd;padding:8px;border-radius:8px;max-width:90%}
 #note{position:absolute;bottom:10px;left:12px;color:#b5c7d2;pointer-events:none}button{position:absolute;right:12px;bottom:12px;padding:8px;cursor:pointer}
-</style><div id="stage"></div><div id="status">Đang nạp STEP slave…</div><div id="note">Kéo chuột để xoay · cuộn để zoom<br>Góc lệnh PWM; trục/chiều cần đối chiếu robot thực</div><button id="home">Góc nhìn ban đầu</button>
+</style><div id="stage"></div><div id="status">Loading robot model…</div><div id="note">Drag to orbit · Scroll to zoom<br>Commanded pose</div><button id="home">Reset view</button>
 <script>__THREE__</script><script id="asset" type="application/json">__MESH__</script><script>
 (()=>{try{
 const T=THREE,stage=document.getElementById('stage'),status=document.getElementById('status');
@@ -3948,7 +4057,7 @@ for(const item of data.meshes){const raw=atob(item.positions),bytes=new Uint8Arr
  const geom=new T.BufferGeometry();geom.setAttribute('position',new T.BufferAttribute(new Float32Array(bytes.buffer),3));geom.computeVertexNormals();
  const mat=new T.MeshStandardMaterial({color:new T.Color(...item.color),roughness:.65,metalness:.22,side:T.DoubleSide});
  const mesh=new T.Mesh(geom,mat);groups[item.link].add(mesh);if(item.grip)fingers.push([mesh,item.grip]);}
-let az=-1.15,el=.38,radius=850,angles=[0,0,0,0,0,0,0],valid=false;
+let az=-1.15,el=.38,radius=1060,angles=[0,0,0,0,0,0,0],valid=false;
 const center=new T.Vector3(20,0,230);
 function draw(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/Math.max(1,h);camera.updateProjectionMatrix();camera.position.set(center.x+radius*Math.cos(el)*Math.cos(az),center.y+radius*Math.cos(el)*Math.sin(az),center.z+radius*Math.sin(el));camera.lookAt(center);renderer.render(scene,camera);}
 function pose(q){let chain=new T.Matrix4();groups[0].matrix.identity();for(let i=0;i<6;i++){
@@ -3959,12 +4068,12 @@ function pose(q){let chain=new T.Matrix4();groups[0].matrix.identity();for(let i
 let dragging=false,last=null;renderer.domElement.addEventListener('pointerdown',e=>{dragging=true;last=[e.clientX,e.clientY];renderer.domElement.setPointerCapture(e.pointerId)});
 renderer.domElement.addEventListener('pointermove',e=>{if(!dragging)return;az-=(e.clientX-last[0])*.008;el=Math.max(-.35,Math.min(1.4,el+(e.clientY-last[1])*.008));last=[e.clientX,e.clientY];draw()});
 renderer.domElement.addEventListener('pointerup',()=>dragging=false);renderer.domElement.addEventListener('wheel',e=>{e.preventDefault();radius=Math.max(250,Math.min(2200,radius*Math.exp(e.deltaY*.001)));draw()},{passive:false});
-document.getElementById('home').onclick=()=>{az=-1.15;el=.38;radius=850;draw()};window.addEventListener('resize',draw);
-window.slaveViewer={update(q){valid=Array.isArray(q)&&q.length===7&&q.every(Number.isFinite);if(valid){angles=q.slice();pose(q);status.textContent='SLAVE · Góc lệnh PWM: '+q.map(x=>x+'°').join(' / ');status.style.color='#9bedbc';}
- else{status.textContent='SLAVE · Chưa có phản hồi góc mới — hình tham chiếu / giữ tư thế cuối';status.style.color='#ffd08a';}
+document.getElementById('home').onclick=()=>{az=-1.15;el=.38;radius=1060;draw()};window.addEventListener('resize',draw);
+window.slaveViewer={update(q){valid=Array.isArray(q)&&q.length===7&&q.every(Number.isFinite);if(valid){angles=q.slice();pose(q);status.textContent='Commanded angles: '+q.map(x=>x+'°').join(' / ');status.style.color='#9bedbc';}
+ else{status.textContent='Waiting for pose telemetry';status.style.color='#ffd08a';}
  return {angles,valid,meshCount:data.meshes.length,webgl:!!renderer.getContext(),sizes:[stage.clientWidth,stage.clientHeight,renderer.domElement.clientWidth,renderer.domElement.clientHeight,renderer.domElement.width,renderer.domElement.height]};}};
 pose(angles);window.slaveViewer.update(null);window.viewerReady=true;
-}catch(e){document.getElementById('status').textContent='Lỗi 3D: '+e.message;window.viewerError=e.message;}})();
+}catch(e){document.getElementById('status').textContent='3D preview error: '+e.message;window.viewerError=e.message;}})();
 </script></html>'''
 
 
@@ -3984,7 +4093,7 @@ class SlaveAssetThread(IoThread):
             data = build_slave_viewer_html()
             if not self.stop_event.is_set(): self.ready.emit(data)
         except Exception as exc:
-            self.message.emit("Không nạp được STEP slave: " + str(exc))
+            self.message.emit("Robot model loading failed: " + str(exc))
 
 
 def setup_can_smoke(window):
@@ -4029,7 +4138,7 @@ def setup_can_smoke(window):
             window.finish_recording(); window.save_recording(); phase = 6
         elif phase == 6 and window.library_worker is None and window.programs.count() == 1 and d["state"] == "LOCKED":
             window.play_program(); phase = 7
-        elif phase == 7 and "phát xong" in window.session.trajectory_snapshot()[4] and d["state"] == "LOCKED":
+        elif phase == 7 and "Playback complete" in window.session.trajectory_snapshot()[4] and d["state"] == "LOCKED":
             window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_trajectory_smoke.png"))
             window.library_request("delete", window.programs.currentData()); phase = 8
         elif phase == 8 and window.library_worker is None and window.programs.count() == 0:

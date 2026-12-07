@@ -13,8 +13,10 @@
 #define LOW 0
 #define HIGH 1
 #define INPUT_PULLUP 2
-inline int mockPins[7]={LOW,LOW,LOW,LOW,HIGH,LOW,LOW};
+#define OUTPUT 1
+inline int mockPins[8]={LOW,LOW,LOW,LOW,HIGH,LOW,LOW,LOW};
 inline int digitalRead(int pin){return mockPins[pin];}
+inline void digitalWrite(int pin,int value){mockPins[pin]=value;}
 inline void pinMode(int,int){}
 extern uint32_t mockTime;
 inline uint32_t millis(){return mockTime;}

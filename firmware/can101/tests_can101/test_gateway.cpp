@@ -17,7 +17,6 @@ static slave_state_t robot;
 static assembly_t assembler;
 static uint32_t hostSeq=0;
 static unsigned tracks=0;
-static uint8_t buttonFlags=0;
 static void feed(const char *op){
     char body[100],frame[110];
     snprintf(body,sizeof(body),"C %u %u %u %s",bootId,epoch,++hostSeq,op);
@@ -31,7 +30,6 @@ static void step(unsigned ms,bool keep=true){
             uint8_t low=(uint8_t)robot.token,high=(uint8_t)(robot.token>>8);
             bus.rx.push_back({CAN_STATUS,8,{1,low,high,(uint8_t)robot.armed,robot.reason,0,0,1}});
             bus.rx.push_back({CAN_CAPABILITIES,4,{1,low,high,1}});
-            bus.rx.push_back({CAN_BUTTONS,4,{1,low,high,buttonFlags}});
             for(uint8_t h=0;h<2;h++){
                 can_frame f={};f.can_id=h?CAN_ANGLES_B:CAN_ANGLES_A;f.can_dlc=8;
                 f.data[1]=h;f.data[6]=low;f.data[7]=high;
@@ -60,9 +58,18 @@ int main(){
     slave_init(&robot,12);assembly_reset(&assembler);setup();step(200);
     assert(!moving() && !robot.armed && Serial.text.find("@G1 ")!=std::string::npos);
     feed("START PLAYBACK");step(100);assert(!moving());
-    buttonFlags=BUTTON_PERMIT;step(100);
+    mockPins[PERMIT_PIN]=HIGH;step(40);
+    mockPins[PERMIT_PIN]=LOW;step(40);
+    assert(localPermit && !moving() && mockPins[BUZZER_PIN]==HIGH);
     feed("START PLAYBACK");step(1500);assert(moving() && home && robot.current[0]==0 && tracks==0);
     step(4000);assert(!home && trackReady && tracks && robot.current[0]==12 && robot.current[7]==6);
+    mockPins[ESTOP_PIN]=HIGH;step(1);
+    assert(!moving() && !localPermit && !robot.armed && why==7 && mockPins[BUZZER_PIN]==HIGH);
+    mockPins[ESTOP_PIN]=LOW;step(60);
+    assert(!localEstop && !localPermit && mockPins[BUZZER_PIN]==LOW);
+    feed("START PLAYBACK");step(100);assert(!moving());
+    mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
+    feed("START PLAYBACK");step(300);assert(moving());
     step(700,false);assert(!moving() && !robot.armed && why==2);
     feed("HB");step(200,false);assert(!moving());
     std::cout<<"PASS: real gateway sketch UART -> CAN -> slave, HOME, first pose, TRACK, watchdog latch\n";

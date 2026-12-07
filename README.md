@@ -10,7 +10,7 @@
 
 **Sửa bám encoder chậm:** nạp lại cả master UART và Uno: encoder 1°/20 ms, CAN pose 50 ms, TX UART có bộ đệm/không chờ snapshot. HOME/test vẫn 1°/40 ms; START/STOP/watchdog, HOME và góc giới hạn không đổi. Không cần đổi EXE. Kết quả mô phỏng đổi 30°: tới đích 1231 → 639 ms, chưa đo trên servo thật.
 
-**Nút vật lý master/slave.** Bản mới `dist/PhysicalButtons/Robot6DOF.exe` thêm START, STOP và dừng khẩn trên ESP32. Uno nhận dừng khẩn và CHO PHÉP tại chỗ. Nút START dùng chế độ đã chọn trên app. Nạp firmware và đấu nút theo [hướng dẫn mới](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave).
+**Giao diện tiếng Anh và bảng nút Nano (07/12/2026).** Mở `dist/EnglishDashboard/Robot6DOF.exe` để dùng màn hình chính, camera lớn và khung 3D thu gọn. Nano A đọc CHO PHÉP ở A3, dừng khẩn ở A4 và còi ở A5. ESP32 có còi GPIO7. [Hướng dẫn chạy và đấu dây](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
 
 Mô hình STEP thể hiện góc lệnh PWM slave báo về, không phải góc đo thực; trục/chiều 3D và kẹp chưa hiệu chuẩn cơ khí. App giữ nguyên màn hình MOVE cũ qua `--uart-move`; màn hình NMEA/UDP hai laptop cũ mở bằng `--network-control`. Các mục lịch sử bên dưới mô tả các chế độ riêng đó.
 

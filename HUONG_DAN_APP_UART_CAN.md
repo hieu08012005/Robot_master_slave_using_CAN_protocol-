@@ -1,30 +1,38 @@
 # App laptop → UART → ESP32-S3 → CAN → Uno
 
-## Nút vật lý trên master và slave
+## Giao diện tiếng Anh và bảng nút Nano
 
-Mở EXE mới `dist/PhysicalButtons/Robot6DOF.exe` và nạp [ESP32-S3 UART101](firmware/can101/code_master_uart_101/code_master_uart_101.ino), [Uno B](firmware/can101/code_slave_101/code_slave_101.ino). Chế độ Internet cần nạp thêm [Nano A](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) và mở EXE mới trên cả hai máy.
+Mở `dist/EnglishDashboard/Robot6DOF.exe`. Khung **Live camera** lớn ở trên, khung **3D robot preview** ở dưới. Kéo thanh chia dọc để chỉnh tỷ lệ. Các tab **Controls**, **Trajectories**, **Telemetry** nằm bên phải. Log thô từ board giữ nguyên nội dung để chẩn đoán.
+
+Chọn Camera ID rồi bấm **Start camera**. Với Internet, bật camera ở Slave và bấm **View slave camera** ở Master. App yêu cầu 1280 × 720 và hiện độ phân giải thật của ảnh nhận. Video Internet dùng 12 FPS, JPEG 82 và có bước giảm chất lượng xuống 65 nếu gói ảnh vượt giới hạn.
+
+### Nút vật lý trên master và slave
+
+Nạp [ESP32-S3 UART101](firmware/can101/code_master_uart_101/code_master_uart_101.ino), [Uno B](firmware/can101/code_slave_101/code_slave_101.ino). Chế độ Internet cần [Nano A](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) và EXE mới trên cả hai máy. Nếu Uno từng chạy bản nút D3/D4 `dfa778c`, cần nạp lại Uno để chuyển bảng nút sang Nano.
 
 | Board | Nút | Đấu tiếp điểm khô từ chân tới GND của board |
 |---|---|---|
 | ESP32-S3 | START | GPIO4, NO (thường hở) |
 | ESP32-S3 | STOP | GPIO5, NC (thường đóng) |
 | ESP32-S3 | DỪNG KHẨN | GPIO6, NC có chốt |
-| Uno B | DỪNG KHẨN | D3, NC có chốt |
-| Uno B | CHO PHÉP | D4, NO (thường hở) |
+| ESP32-S3 | Còi | GPIO7, tín hiệu active-high |
+| Nano A | CHO PHÉP | A3, NO (thường hở) |
+| Nano A | DỪNG KHẨN | A4, NC có chốt |
+| Nano A | Còi | A5, tín hiệu active-high |
 
 Các chân dùng điện trở kéo lên nội. Đấu công tắc về GND của chính board đọc nút. Với tiếp điểm NC, dây hở được xử lý như nhấn dừng. D5 trên **Uno** vẫn là OE của PCA9685.
 
-Kết nối app, chọn chế độ chạy, kiểm tra HOME và dữ liệu CAN. Trong chế độ Internet, chờ hai laptop thấy nhau trước khi cấp quyền. Bấm **CHO PHÉP** trên Uno, chờ app hiện **Slave đã cho phép**, rồi bấm **START** trên master hoặc trong app. START vật lý dùng chế độ đang chọn trong app và cần app hoạt động để duy trì heartbeat. Thao tác CHO PHÉP đứng riêng sẽ giữ PWM khóa khi boot. Sau STOP, lỗi hoặc watchdog, nhả công tắc dừng, bấm lại **CHO PHÉP**, rồi bấm **START** mới. Không giữ nút để tự chạy lại.
+Chế độ Internet dùng Nano A làm nguồn lệnh CAN duy nhất. Chờ hai máy kết nối rồi bấm **CHO PHÉP** trên Nano. Còi Nano báo một tiếng ngắn. Khi app hiện **Slave permission granted**, bấm START trên ESP32 hoặc app. Còi báo hai tiếng sau HOME, một tiếng dài hơn khi dừng thường và kêu ngắt quãng tại board đọc nút khẩn tới khi nhả. START vật lý dùng chế độ đang chọn và cần app đang kết nối.
 
-Dừng khẩn ở Uno khóa chuyển động ngay trong firmware của Uno, kể cả khi mất CAN. Dừng khẩn ở ESP32 khóa master và truyền yêu cầu dừng tới slave qua CAN cục bộ hoặc qua hai app ở chế độ Internet. Các nút này dừng cập nhật chuyển động và giữ lệnh PWM cuối. Nếu cần chức năng dừng khẩn cắt công suất độc lập, nhờ người hướng dẫn thiết kế mạch theo tải và kiểm tra nguy cơ tay rơi khi mất mô-men giữ. Thử trạng thái nút và dây NC trước với nguồn công suất servo đã ngắt.
+Dừng khẩn trên Nano khóa tại Nano rồi gửi STOP tới Uno qua CAN. Khi CAN đứt, watchdog 500 ms trên Uno dừng cập nhật góc. PWM cuối vẫn được giữ. Nhả nút khẩn rồi bấm **CHO PHÉP → START** mới. Thử nút và còi với nguồn công suất servo đã ngắt. Chế độ **Local** dùng ESP32 nối CAN trực tiếp và dùng các nút trên ESP32.
 
-Các mục lịch sử bên dưới mô tả firmware trước khi thêm nút. Với firmware mới, thao tác CHO PHÉP ở D4 là bắt buộc để chạy.
+Dùng còi chủ động hoặc module còi có tín hiệu điều khiển mức cao. Kiểm tra điện áp và dòng của còi. Còi hai dây cần tầng kích phù hợp thay vì lấy nguồn trực tiếp từ GPIO.
 
 ## Lấy lại mốc master từ app — 05/12/2026
 
 1. Nạp [firmware UART101 mới cho ESP32-S3](firmware/can101/code_master_uart_101/code_master_uart_101.ino) và mở EXE mới. Dùng chế độ **Cục bộ** hoặc **Internet – Master** trên máy cắm ESP32.
 2. Bấm STOP nếu robot đang chạy, ghi hoặc phát quỹ đạo. Đặt tay master ở tư thế HOME mong muốn.
-3. Bấm **Lấy lại mốc master** và giữ tay master yên tới khi app báo **Đã lấy mốc master • 50/50**. Thường mất khoảng một giây nếu cả 7 encoder ổn định. Nếu hết 10 giây, kiểm tra nam châm và thử lại.
+3. Bấm **Zero master** và giữ tay master yên tới khi app báo **Master zero set • 50/50**. Thường mất khoảng một giây nếu cả 7 encoder ổn định. Nếu hết 10 giây, kiểm tra nam châm và thử lại.
 4. Bấm START khi muốn chạy. Việc lấy mốc đặt góc tương đối của 7 encoder về 0 và giữ slave khóa. Nó lưu mốc trong RAM của ESP32 đến lần reset tiếp theo.
 
 **Bản sửa RX CAN 28/11/2026:** nạp sketch từ `E:\App_robot_6dof\firmware\can101\code_master_uart_101` và `E:\App_robot_6dof\firmware\can101\code_slave_101` để có bản mới nhất. Các đường dẫn xuất `E:\code_robot6_dof` bên dưới là bản bàn giao cũ, chưa tự đồng bộ lần sửa này. Sửa đọc RXB0/RXB1 có thể đảo mảnh; bổ sung `[SLAVE RX]` phân biệt ORDER/CRC/POSE/BUS khi khóa reason4. Không đổi EXE, watchdog, góc/HOME hay START/STOP. Xem [README slave](firmware/can101/code_slave_101/README.md).
