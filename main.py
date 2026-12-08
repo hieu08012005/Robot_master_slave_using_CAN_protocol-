@@ -2362,7 +2362,7 @@ class CanSession:
         now = time.monotonic() if now is None else now
         with self.lock:
             d = self.data
-            if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease:
+            if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease or self.stop_requested:
                 return False
             if self.zero_confirmation or d.get("masterZero") == 1:
                 return False
@@ -2546,6 +2546,11 @@ class CanSession:
         with self.lock:
             requested, self.physical_start_at = self.physical_start_at, None
             return requested is not None and now-requested < 0.25
+
+    def take_stop_request(self):
+        with self.lock:
+            requested, self.stop_requested = self.stop_requested, False
+            return requested
 
     def commands(self, now=None):
         now = time.monotonic() if now is None else now
@@ -2917,10 +2922,21 @@ class InternetRobotThread(IoThread):
             changed = self.g and (values[:2] != self.g[:2] or values[6] != self.g[6])
             old_permit = self.g and len(self.g) == 27 and self.g[25:] == [1, 2]
             new_permit = len(values) == 27 and values[25:] == [1, 2]
+            panel = values[25:] if len(values) == 27 else None
+            old_panel = self.g[25:] if self.g and len(self.g) == 27 else None
             self.g, self.g_at = values, now
+            if panel and panel != old_panel:
+                if panel[0]:
+                    contact = "open (HIGH)" if panel[1] & 1 else "closed (LOW)"
+                    permission = "granted" if new_permit else "locked"
+                    self.message.emit(f"Nano panel • E-stop A4 {contact} • Permission {permission} • Code {values[15]}")
+                else:
+                    self.message.emit("Nano panel • Button status unavailable")
             if (self.op or self.permit) and (changed or values[8] or not values[9] or not values[10] or
                     (len(values) == 27 and not new_permit)):
-                self.lock_robot(f"Cầu/CAN đổi trạng thái • token={values[6]} reason={values[15]}")
+                reason = ("Nano emergency stop • A4 open" if panel and panel[0] and panel[1] & 1 else
+                          f"Gateway/CAN state changed • token={values[6]} reason={values[15]}")
+                self.lock_robot(reason)
             elif self.op and values[3]:
                 self.was_running = True
             elif self.was_running:
@@ -3165,7 +3181,7 @@ class InternetRobotThread(IoThread):
             if source:
                 d["buttonSource"] = (source["boot"], source["epoch"])
             fresh, flags = g[25:] if g and len(g) == 27 else (0, 0)
-            d["buttons"].update(slaveButtonsFresh=fresh, slaveEstop=int(bool(flags & 1)),
+            d["buttons"].update(slaveButtonsFresh=fresh, slaveEstop=int(bool(fresh and flags & 1)),
                                 slavePermit=int(fresh and flags == 2))
         if self.op=="RECORD_HOLD":
             d.update(state="RECORDING",recording=1)
@@ -3190,8 +3206,12 @@ class InternetRobotThread(IoThread):
             previous=time.monotonic()
             while not self.stop_event.is_set():
                 now=time.monotonic()
-                if self.halt_request.is_set() or ((self.op or self.permit) and now-previous>=WATCHDOG):
-                    self.halt_request.clear();self.lock_robot("STOP tại chỗ / vòng điều khiển hết hạn")
+                app_stop = self.session.take_stop_request()
+                if self.halt_request.is_set() or app_stop:
+                    self.halt_request.clear()
+                    self.lock_robot("STOP requested on this app")
+                elif (self.op or self.permit) and now-previous>=WATCHDOG:
+                    self.lock_robot("Control loop stalled for 500 ms")
                 previous=now
                 if not self.master and (self.permit or self.op):
                     if now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG:
@@ -3823,8 +3843,6 @@ class CanWindow(QMainWindow):
 
     def stop_robot(self):
         self.debounce.stop(); self.requested_scale = None
-        if isinstance(self.serial_worker,InternetRobotThread):
-            self.serial_worker.halt_request.set()
         self.session.stop(); self.log("Stop requested • waiting for lock confirmation")
 
     def apply_gripper_scale(self):
@@ -3936,7 +3954,7 @@ class CanWindow(QMainWindow):
             local = ("Master emergency stop" if buttons["masterEstop"] else
                      "Master STOP" if buttons["masterStop"] else "Master ready")
             remote = ("Waiting for Nano panel" if not buttons["slaveButtonsFresh"] else
-                      "Nano emergency stop" if buttons["slaveEstop"] else
+                      "Nano E-stop active • A4 contact open" if buttons["slaveEstop"] else
                       "Slave permission granted" if buttons["slavePermit"] else "Press PERMIT on Nano")
             self.button_status.setText(remote if slave_role else
                                        f"Physical controls • {local} • {remote}" if d.get("slavePanelRequired", True) else
@@ -3999,7 +4017,10 @@ class CanWindow(QMainWindow):
             can_status = f'CAN fault 0x{d["err"]:02X}' if d["err"] else "CAN online" if d["can"] else "CAN offline"
             slave_status = "Slave offline" if not d["slave"] else "Slave ready" if d["pwm"] else "Slave PWM fault"
             self.status.setText(f"{movement}  •  {can_status}  •  {slave_status}")
-            self.cause.setText("Last stop reason: " + ("—" if d["why"] in ("NONE", "BOOT") else d["why"]))
+            if buttons and buttons["slaveButtonsFresh"] and buttons["slaveEstop"]:
+                self.cause.setText("Start blocked • Release Nano E-stop and check A4–GND (NC)")
+            else:
+                self.cause.setText("Last stop reason: " + ("—" if d["why"] in ("NONE", "BOOT") else d["why"]))
             if self.last_why != d["why"] or self.last_state != d["state"]:
                 self.log(self.status.text() + " • " + d["why"]); self.last_why = d["why"]; self.last_state = d["state"]
         else:

@@ -2,7 +2,7 @@
 
 ## Giao diện tiếng Anh và bảng nút Nano
 
-Mở `dist/EnglishDashboard/Robot6DOF.exe`. Khung **Live camera** lớn ở trên, khung **3D robot preview** ở dưới. Kéo thanh chia dọc để chỉnh tỷ lệ. Các tab **Controls**, **Trajectories**, **Telemetry** nằm bên phải. Log thô từ board giữ nguyên nội dung để chẩn đoán.
+Mở `dist/NanoDiagnostics/Robot6DOF.exe`. Khung **Live camera** lớn ở trên, khung **3D robot preview** ở dưới. Kéo thanh chia dọc để chỉnh tỷ lệ. Các tab **Controls**, **Trajectories**, **Telemetry** nằm bên phải. Log thô từ board giữ nguyên nội dung để chẩn đoán.
 
 Chọn Camera ID rồi bấm **Start camera**. Với Internet, bật camera ở Slave và bấm **View slave camera** ở Master. App yêu cầu 1280 × 720 và hiện độ phân giải thật của ảnh nhận. Video Internet dùng 12 FPS, JPEG 82 và có bước giảm chất lượng xuống 65 nếu gói ảnh vượt giới hạn.
 
@@ -27,6 +27,8 @@ Chế độ Internet dùng Nano A làm nguồn lệnh CAN duy nhất. Chờ hai 
 Dừng khẩn trên Nano khóa tại Nano rồi gửi STOP tới Uno qua CAN. Khi CAN đứt, watchdog 500 ms trên Uno dừng cập nhật góc. PWM cuối vẫn được giữ. Nhả nút khẩn rồi bấm **CHO PHÉP → START** mới. Thử nút và còi với nguồn công suất servo đã ngắt. Chế độ **Local** dùng ESP32 nối CAN trực tiếp và dùng các nút trên ESP32.
 
 Dùng còi chủ động hoặc module còi có tín hiệu điều khiển mức cao. Kiểm tra điện áp và dòng của còi. Còi hai dây cần tầng kích phù hợp thay vì lấy nguồn trực tiếp từ GPIO.
+
+Nếu app hiện **Nano E-stop active • A4 contact open**, Nano báo đường dừng đang hở. Ngắt nguồn công suất servo, nhả nút khẩn và kiểm tra cặp COM–NC cùng dây A4–GND trên Nano. Log sẽ ghi **E-stop A4 closed (LOW)** khi đầu vào trở lại bình thường. Chờ hai máy thấy nhau, bấm **CHO PHÉP** trên Nano rồi bấm **START** trên Master. Camera vẫn có thể chạy trong khi robot bị khóa. Dòng **STOP requested on this app** ghi thao tác STOP trên máy hiện tại. Dòng **Control loop stalled for 500 ms** ghi thời gian vòng điều khiển bị gián đoạn.
 
 ## Lấy lại mốc master từ app — 05/12/2026
 

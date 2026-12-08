@@ -60,7 +60,7 @@ class Board:
         if data.startswith(b"!"):
             self.ep+=1;self.op=None;self.ready=False
             if self.gateway and self.button_flags is not None:
-                self.button_flags=0
+                self.button_flags &= 1  # STOP revokes permission but cannot close the physical contact.
         else:
             parts=r.can_payload(data).decode().split()
             if int(parts[2])!=self.ep:return len(data)
@@ -86,6 +86,7 @@ class InternetTests(unittest.TestCase):
         with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
             sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
         self.esp,self.gateway=Board(False),Board(True)
+        self.port=port
         self.app=r.CanSession()
         self.s=r.InternetRobotThread("slave","B","127.0.0.2","127.0.0.1",port,r.CanSession(),lambda:self.gateway)
         self.m=r.InternetRobotThread("master","A","127.0.0.1","127.0.0.2",port,self.app,lambda:self.esp)
@@ -145,6 +146,40 @@ class InternetTests(unittest.TestCase):
         self.until(lambda:not self.gateway.op and not self.app.lease)
         self.esp.button_flags=0
         self.until(lambda:not self.app.data["buttons"]["masterEstop"])
+        self.assertFalse(self.app.start("AUTO"))
+
+    def test_nano_estop_blocks_start_while_video_continues(self):
+        self.gateway.button_flags=1
+        self.until(lambda:self.app.data.get("buttons", {}).get("slaveEstop") == 1)
+        video_port=self.port+1
+        received=r.FrameMailbox()
+        receiver=r.VideoReceiveThread(self.m.video_state,received,"127.0.0.2",video_port,"127.0.0.1")
+        camera=r.CameraThread(self.s.video_state,r.FrameMailbox(),"127.0.0.1",video_port,
+                              bytes.fromhex(self.s.nonce),-1,82,12,1280,"127.0.0.2",capture_height=720)
+        for worker in (receiver,camera):
+            worker.start()
+            self.addCleanup(worker.wait,2000)
+            self.addCleanup(worker.stop)
+        self.until(lambda:received.updated>0)
+        frame, timestamp=received.take()
+        self.assertEqual((frame.width(),frame.height()), (1280,720))
+        self.assertFalse(self.app.start("AUTO"))
+        self.assertFalse(self.gateway.op)
+        self.s.session.stop()
+        self.until(lambda:self.s.last_reason=="STOP requested on this app")
+        self.until(lambda:received.updated>timestamp)
+        self.assertEqual(self.gateway.writes.count(b"!\n"),1)
+        self.assertEqual(self.gateway.button_flags,1)
+        self.gateway.button_flags=0
+        self.until(lambda:self.app.data.get("buttons", {}).get("slaveEstop") == 0)
+        self.assertFalse(self.app.start("AUTO"))
+        self.gateway.button_flags=2
+        self.until(lambda:self.app.data.get("permitted"))
+        self.assertTrue(self.app.start("AUTO"))
+        self.until(lambda:self.gateway.op=="AUTO" and self.m.remote_started)
+        self.gateway.button_flags=1
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+        self.assertIn("A4 open", self.s.last_reason)
         self.assertFalse(self.app.start("AUTO"))
 
     def test_hold_without_grant_and_playback(self):

@@ -1,5 +1,12 @@
 # Kết quả kiểm chứng
 
+## 08/12/2026 — chẩn đoán dừng khẩn Nano
+
+- Ảnh máy Slave báo `Nano emergency stop` dù UART, peer, CAN và camera đang có dữ liệu. Code hiện tại đọc A4 của Nano bằng `INPUT_PULLUP`, báo khẩn khi tiếp điểm NC hở. App nhận bit trạng thái đó qua `@G1`.
+- Log máy đang làm việc có các cặp STOP trùng ngay sau khi bấm STOP trên giao diện. App nay ghi riêng STOP do người dùng và vòng điều khiển bị gián đoạn, đồng thời ghi thay đổi trạng thái A4 và quyền Nano. Watchdog và frame firmware giữ nguyên.
+- Kiểm thử tích hợp qua hai đầu app, UART giả và video UDP/JPEG mô phỏng 1280 × 720 đạt. Camera tiếp tục nhận ảnh khi A4 hở. Một lần STOP trên app gửi một lệnh `!`. Sau khi nhả khẩn, phải cấp quyền mới rồi START. Kiểm thử chưa đo chân A4 trên phần cứng thực.
+- `build.ps1 -DistDirectory dist/NanoDiagnostics` hoàn tất với 53 bài kiểm thử, smoke source và EXE, WebGL + MOVE UART loopback và kiểm tra cổng UDP bị chiếm.
+
 ## 07/12/2026 — dashboard tiếng Anh, camera và bảng nút Nano
 
 - 52 kiểm thử app đạt. Source smoke kiểm tra WebGL, video giả lập 1280 × 720, UART và luồng START/STOP/lấy mốc/quỹ đạo. Ảnh kiểm tra cho thấy camera lớn phía trên, mô hình 3D nhỏ hơn phía dưới. Camera và chất lượng Internet thật chưa được đo.
