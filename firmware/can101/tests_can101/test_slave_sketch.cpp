@@ -53,34 +53,78 @@ static void checkTelemetryPairs(){
     }
     canbus.tx.clear();
 }
+static void queuePose(const char *command,uint16_t token,uint8_t seq,int skipped=-1,
+                      bool badCRC=false,uint16_t id=CAN_MOVE){
+    uint8_t packet[WIRE_CAP];
+    size_t length=strlen(command);assert(length+2<=sizeof(packet));
+    memcpy(packet,command,length);
+    uint16_t crc=text_crc(packet,length);
+    packet[length++]=(uint8_t)crc;
+    packet[length++]=(uint8_t)(crc>>8)^badCRC;
+    for(size_t offset=0;offset<length;offset+=4){
+        if((int)(offset/4)==skipped)continue;
+        uint8_t count=(uint8_t)(length-offset>4?4:length-offset);
+        can_frame fragment={};fragment.can_id=id;fragment.can_dlc=count+4;
+        fragment.data[0]=(uint8_t)token;fragment.data[1]=(uint8_t)(token>>8);
+        fragment.data[2]=seq;fragment.data[3]=(uint8_t)((offset/4)|(offset+count==length?0x80:0));
+        memcpy(fragment.data+4,packet+offset,count);canbus.rx.push_back(fragment);
+    }
+}
+
 static void fragmentDiagnostics(){
     arm();canbus.tx.clear();Serial.txFree=0;
-    can_frame fragment={};fragment.can_id=CAN_MOVE;fragment.can_dlc=8;
-    fragment.data[0]=(uint8_t)state.token;fragment.data[1]=(uint8_t)(state.token>>8);
-    fragment.data[2]=7;fragment.data[3]=0;memcpy(fragment.data+4,"MOVE",4);
-    canbus.rx.push_back(fragment);fragment.data[3]=2;canbus.rx.push_back(fragment);
+    const char goal[]="MOVE -20 0 0 0 0 0 0 0 40\n";
+    const uint16_t token=state.token;
+    const uint32_t acceptedAt=state.move_at;
+    const unsigned writes=mockWrites;
+    queuePose(goal,token,7,1);
     loop();
-    assert(!state.armed && lockLogPending && rxLogPending);
+    assert(state.armed && state.token==token && waitingForPose && rxLogPending);
+    assert(state.move_at==acceptedAt && mockWrites==writes && droppedPoses==1);
     bool diagnostic=false;
     for(const auto &frame:canbus.tx)if(frame.can_id==CAN_RX_DIAGNOSTIC){
         diagnostic=true;assert(frame.data[3]==RX_FAULT_ORDER && frame.data[4]==7);
         assert(frame.data[5]==2 && frame.data[6]==1 && frame.data[7]==0);
     }
     assert(diagnostic);
-    stopRobot(LOCK_STOP); // Later STOP must not overwrite the captured cause.
-    Serial.txFree=63;loop();loop();
-    assert(!rxLogPending && Serial.text.find("[RX] fault=2 seq=7 got=2 need=1")!=std::string::npos);
-    arm();canbus.tx.clear();
-    uint8_t packet[WIRE_CAP];size_t length=pose_packet(&state.target,packet);assert(length);
-    packet[length-1]^=1; // Same valid angles, incorrect CRC.
-    for(size_t offset=0;offset<length;offset+=4){
-        uint8_t count=(uint8_t)(length-offset>4?4:length-offset);
-        fragment={};fragment.can_id=CAN_MOVE;fragment.can_dlc=count+4;
-        fragment.data[0]=(uint8_t)state.token;fragment.data[1]=(uint8_t)(state.token>>8);
-        fragment.data[2]=8;fragment.data[3]=(uint8_t)((offset/4)|(offset+count==length?0x80:0));
-        memcpy(fragment.data+4,packet+offset,count);canbus.rx.push_back(fragment);
-    }
-    loop();assert(!state.armed && rxDiagnostic[3]==RX_FAULT_CRC);
+    Serial.txFree=63;
+    queuePose(goal,token,7); // Never replay the dropped sequence.
+    mockTime+=15;loop();
+    assert(waitingForPose && mockWrites==writes && state.move_at==acceptedAt);
+    assert(!rxLogPending && Serial.text.find("[RX] fault=2 seq=7 got=2 need=1 dropped=1")!=std::string::npos);
+    assert(slave_heartbeat(&state,token,1,mockTime));
+    queuePose(goal,token,8);mockTime+=15;loop();
+    assert(state.armed && !waitingForPose && lastMoveSequence==8);
+    assert(state.target.angle[0]==-20 && state.move_at==mockTime);
+
+    uint32_t lastGood=state.move_at;
+    queuePose(goal,token,9,-1,true);mockTime+=15;loop();
+    assert(state.armed && waitingForPose && droppedPoses==2 && state.move_at==lastGood);
+    queuePose("MOVE 98 0 0 0 0 0 0 0 40\n",token,10);mockTime+=15;loop();
+    assert(state.armed && waitingForPose && droppedPoses==3 && state.move_at==lastGood);
+    queuePose("MOVE 0 0 0 0 0 0 0 0 20\n",token,11,-1,false,CAN_TRACK);mockTime+=15;loop();
+    assert(state.armed && waitingForPose && droppedPoses==4 && state.move_at==lastGood);
+    queuePose(goal,token,12);
+    canbus.rx[1].can_id=CAN_TRACK; // The rest of a MOVE cannot be reinterpreted as TRACK.
+    loop();assert(droppedPoses==5 && state.move_at==lastGood);
+    queuePose(goal,token,13);
+    canbus.rx.erase(canbus.rx.begin()+1,canbus.rx.end()); // Lose the entire tail.
+    loop();assert(assembly.active);
+    mockTime+=ASSEMBLY_TIMEOUT_MS+1;loop();
+    assert(!assembly.active && droppedPoses==6 && state.move_at==lastGood);
+    // Continued heartbeat and bad poses cannot keep the motion lease alive.
+    mockTime=lastGood+CONTROL_TIMEOUT_MS-1;
+    assert(slave_heartbeat(&state,token,2,mockTime));
+    queuePose(goal,token,14,1);loop();
+    assert(state.armed && state.move_at==lastGood && droppedPoses==7);
+    mockTime+=2;loop();
+    assert(!state.armed && state.reason==LOCK_TIMEOUT && state.token!=token && !pendingPWM);
+    assert(slave_heartbeat(&state,state.token,0,mockTime));
+    queuePose(goal,token,15);loop();
+    assert(!state.armed); // An old pose cannot restart after watchdog lock.
+    queuePose(goal,state.token,0,1);loop();
+    assert(!state.armed); // Nor can a broken packet from the current session.
+    stopRobot(LOCK_STOP); // Prepare the unrelated motion tests for a fresh heartbeat.
     canbus.tx.clear();
 }
 
@@ -123,5 +167,5 @@ int main(){
     for(unsigned n=0;n<1000 && state.armed;n++){mockTime++;keepalive();loop();}
     assert(!state.armed && !pendingPWM && mockOE==HIGH && !pwmOK);
     for(unsigned i=0;i<8;i++)assert(state.position[i]==outputPosition[i]);
-    std::cout<<"PASS: actual slave .ino restores400kHz, caches duties, polls CAN between writes, cancels pending PWM on STOP/CAN/PWM faults and logs first lock\n";
+    std::cout<<"PASS: slave .ino drops bad poses, holds PWM, recovers next sequence, preserves watchdog and STOP/CAN/PWM locks\n";
 }

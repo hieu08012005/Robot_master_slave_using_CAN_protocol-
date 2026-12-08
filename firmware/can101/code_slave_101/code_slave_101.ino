@@ -21,8 +21,10 @@ uint8_t pendingPWM=0,nextPWM=0,lastCanErrors=0,lockLogReason=0,lockLogErrors=0;
 uint16_t lastPulse[8]={},lockLogToken=0;
 float outputPosition[8]={};
 bool lockLogPending=false;
-uint8_t rxFault=0,rxSequence=0,rxIndex=0,rxExpected=0,rxDiagnostic[8]={};
-bool rxLogPending=false,rxDiagnosticPending=false;
+uint8_t rxDiagnostic[8]={};
+uint16_t assemblyCanId=0;
+uint32_t droppedPoses=0,lastDropReportAt=0;
+bool rxLogPending=false,rxDiagnosticPending=false,waitingForPose=false;
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
 const int16_t minimum[8]={3,60,40,40,9,5,8,8};
@@ -85,14 +87,29 @@ void cancelPendingPWM(){
         state.target.angle[i]=state.current[i];
     }
 }
+void reportRxFault(uint8_t fault,uint8_t seq,uint8_t got,uint8_t need){
+    rxDiagnostic[0]=PROTOCOL_VERSION;rxDiagnostic[1]=(uint8_t)state.token;rxDiagnostic[2]=(uint8_t)(state.token>>8);
+    rxDiagnostic[3]=fault;rxDiagnostic[4]=seq;rxDiagnostic[5]=got;rxDiagnostic[6]=need;rxDiagnostic[7]=lastCanErrors;
+    rxLogPending=rxDiagnosticPending=true;
+}
+void dropPose(uint8_t fault,uint8_t seq,uint8_t got,uint32_t now){
+    assembly.active=false; // Keep the sequence watermark to reject late fragments and repeated starts.
+    droppedPoses++;
+    if(state.armed && !waitingForPose){
+        cancelPendingPWM();
+        state.phase=0;state.streaming=false;
+        waitingForPose=true;
+    }
+    if(!rxDiagnosticPending && !rxLogPending && (droppedPoses==1 || now-lastDropReportAt>=1000U)){
+        lastDropReportAt=now;
+        reportRxFault(fault,seq,got,assembly.index);
+    }
+}
 void saveLock(){
     cancelPendingPWM();
+    waitingForPose=false;
     lockLogReason=state.reason;lockLogToken=state.token;lockLogErrors=lastCanErrors;lockLogPending=true;
-    if(state.reason==LOCK_CAN){
-        rxDiagnostic[0]=PROTOCOL_VERSION;rxDiagnostic[1]=(uint8_t)state.token;rxDiagnostic[2]=(uint8_t)(state.token>>8);
-        rxDiagnostic[3]=rxFault;rxDiagnostic[4]=rxSequence;rxDiagnostic[5]=rxIndex;rxDiagnostic[6]=rxExpected;rxDiagnostic[7]=lastCanErrors;
-        rxLogPending=rxDiagnosticPending=true;
-    }
+    if(state.reason==LOCK_CAN)reportRxFault(RX_FAULT_BUS,0,0,0);
     EEPROM.put(0,state.token);assembly_reset(&assembly);canbus.abortMotion();
 }
 void stopRobot(uint8_t why){
@@ -100,6 +117,30 @@ void stopRobot(uint8_t why){
     else cancelPendingPWM();
     state.heartbeat_seen=false; // A STOP received while already locked also revokes readiness.
     assembly_reset(&assembly);
+}
+void receivePose(const can_frame &f,bool hardware,uint32_t now){
+    if(f.can_dlc>=2 && ((uint16_t)f.data[0]|((uint16_t)f.data[1]<<8))!=state.token)return;
+    uint8_t seq=f.can_dlc>=3?f.data[2]:0;
+    uint8_t idx=f.can_dlc>=4?(f.data[3]&0x7f):0;
+    if(f.can_dlc>=5 && f.can_dlc<=8 && idx==0 && (!assembly.seen || seq_newer(seq,assembly.last_sequence))){
+        if(assembly.active)dropPose(RX_FAULT_SHORT,assembly.sequence,0,now);
+        assemblyCanId=f.can_id;
+    }else if(assembly.active && idx && seq==assembly.sequence && assemblyCanId!=f.can_id){
+        dropPose(RX_FAULT_PART,seq,idx,now);
+        return;
+    }
+    pose_t p;
+    int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
+    if(result<0){dropPose(assembly.error,seq,idx,now);return;}
+    if(result!=1)return;
+    if(f.can_id==CAN_TRACK && p.delay_ms!=40){dropPose(RX_FAULT_POSE,seq,idx,now);return;}
+    bool wasArmed=state.armed;
+    bool accepted=f.can_id==CAN_TRACK?slave_accept_track(&state,&p,hardware,now):slave_accept_pose(&state,&p,hardware,now);
+    if(accepted){
+        waitingForPose=false;
+        lastMoveSequence=assembly.sequence;
+        if(!wasArmed){digitalWrite(PWM_OE,LOW);Serial.println(F("[RUN] Valid CAN pose accepted; PWM enabled"));}
+    }
 }
 void sendAngles(uint32_t now){
     if(telemetryPhase==0){
@@ -152,8 +193,10 @@ void loop(){
     if(!pwmOK){digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);}
     uint8_t errors=canOK?canbus.errors():0xff;
     lastCanErrors=errors;
-    if(errors){rxFault=RX_FAULT_BUS;rxSequence=rxIndex=rxExpected=0;stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
+    if(errors){stopRobot(LOCK_CAN);if(canOK)canbus.clearOverflow();}
     if(slave_watchdog(&state,now))saveLock();
+    if(assembly.active && now-assembly.started>ASSEMBLY_TIMEOUT_MS)
+        dropPose(RX_FAULT_SHORT,assembly.sequence,0,now);
     // Drain a bounded batch before stepping motors. STOP always latches.
     can_frame f;
     for(uint8_t k=0;canOK && k<12 && canbus.receive(f);k++){
@@ -161,25 +204,10 @@ void loop(){
         if(f.can_id==CAN_STOP && f.can_dlc==2 && f.data[0]==0xE5 && f.data[1]==0x7A)stopRobot(LOCK_STOP);
         else if(f.can_id==CAN_HEARTBEAT && f.can_dlc==4 && f.data[0]==PROTOCOL_VERSION)
             slave_heartbeat(&state,(uint16_t)f.data[1]|((uint16_t)f.data[2]<<8),f.data[3],now);
-        else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK){
-            pose_t p;int result=assembly_feed(&assembly,f.data,f.can_dlc,state.token,now,&p);
-            if(result<0){
-                rxFault=assembly.error;rxSequence=f.can_dlc>=3?f.data[2]:0;
-                rxIndex=f.can_dlc>=4?(f.data[3]&0x7f):0;rxExpected=assembly.index;
-                stopRobot(LOCK_CAN);
-            }
-            else if(result==1){
-                bool wasArmed=state.armed;
-                bool hardware=pwmOK && canOK && !errors && stopContactOK();
-                bool accepted=f.can_id==CAN_TRACK?slave_accept_track(&state,&p,hardware,now):slave_accept_pose(&state,&p,hardware,now);
-                if(accepted){
-                    lastMoveSequence=assembly.sequence;
-                    if(!wasArmed){digitalWrite(PWM_OE,LOW);Serial.println(F("[RUN] Valid CAN pose accepted; PWM enabled"));}
-                }
-            }
-        }
+        else if(f.can_id==CAN_MOVE || f.can_id==CAN_TRACK)
+            receivePose(f,pwmOK && !errors && stopContactOK(),now);
     }
-    pendingPWM|=slave_step(&state,millis());
+    if(!waitingForPose)pendingPWM|=slave_step(&state,millis());
     // Service CAN/STOP/watchdog again between I2C transactions. A MOVE arrives
     // in1ms fragments; the MCP2515 has only two receive buffers.
     for(uint8_t offset=0;state.armed && offset<8;offset++){
@@ -213,7 +241,8 @@ void loop(){
         Serial.print(F("[RX] fault="));Serial.print(rxDiagnostic[3]);
         Serial.print(F(" seq="));Serial.print(rxDiagnostic[4]);
         Serial.print(F(" got="));Serial.print(rxDiagnostic[5]);
-        Serial.print(F(" need="));Serial.println(rxDiagnostic[6]);rxLogPending=false;
+        Serial.print(F(" need="));Serial.print(rxDiagnostic[6]);
+        Serial.print(F(" dropped="));Serial.println((unsigned long)droppedPoses);rxLogPending=false;
     }
     wdt_reset();
 }

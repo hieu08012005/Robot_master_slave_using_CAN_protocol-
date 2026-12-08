@@ -2,9 +2,15 @@
 
 **Bản bảng nút Nano.** Chuyển CHO PHÉP, dừng khẩn và còi sang Nano A (A3, A4, A5). Uno B nhận `STOP` CAN và áp dụng watchdog nếu mất lệnh. D3 mặc định tắt, D4 bỏ trống. Nếu Uno B đang chạy bản trước có hai nút D3/D4 thì nạp lại. [Sơ đồ và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
 
+## Bỏ gói góc CAN lỗi
+
+Khi gói MOVE hoặc TRACK thiếu mảnh, sai thứ tự, sai CRC hoặc sai giới hạn, Uno bỏ gói đang ghép và giữ lệnh PWM đã phát. Gói đầy đủ tiếp theo phải bắt đầu ở mảnh `0`, có sequence mới, đúng token, CRC và giới hạn góc. Uno mới tiếp tục từ góc PWM đang giữ và chỉ gia hạn watchdog khi chấp nhận lệnh hợp lệ. Mất lệnh hợp lệ hoặc heartbeat quá 500 ms vẫn khóa, đổi token và cần cho phép chạy lại. STOP, cờ lỗi MCP2515 và lỗi PWM vẫn khóa ngay.
+
+Serial Uno báo `[RX] fault=2 seq=73 got=4 need=3 dropped=1`. `dropped` là số lần firmware phát hiện và bỏ gói lỗi kể từ lúc bật Uno. Chẩn đoán gói lỗi được giới hạn mỗi giây và vẫn dùng CAN `0x304` để app hiện `CAN RX`. Chỉ cần nạp lại Uno B bằng sketch trong thư mục này.
+
 ## Khóa reason4, EFLG00 và thứ tự RX — 28/11/2026
 
-Log người dùng `14:45:32/14:45:46 [LOCK] reason=4 ... CAN=0x00 PWM=1` cho thấy lỗi gói nhận/ghép CAN trong nhánh đang dùng, không có cờ EFLG ở snapshot khóa. `reason4` gộp cả lỗi bộ điều khiển CAN và lỗi ghép mảnh/CRC/nội dung MOVE; `CAN=00` không xác nhận gói MOVE hợp lệ. `SLAVE_SESSION_CHANGED` trên master là kết quả slave đã khóa và tăng token, không phải thông báo encoder ra khỏi giới hạn.
+Trước khi bổ sung cơ chế bỏ gói góc lỗi, `reason4` gộp cả lỗi bộ điều khiển CAN và lỗi ghép mảnh/CRC/nội dung MOVE. Vì vậy log cũ có thể hiện `[LOCK] reason=4 ... CAN=0x00 PWM=1` khi gói MOVE bị bỏ. `SLAVE_SESSION_CHANGED` trên master báo slave đã khóa và tăng token.
 
 Đã tái hiện lỗi đọc với **autowp-mcp2515 1.3.1 thật** liên kết mô hình SPI/thanh ghi: mảnh0 ở RXB0, mảnh1 ở RXB1, mảnh2 vào RXB0 sau khi mảnh0 được đọc. `readMessage(frame*)` ưu tiên RXB0, trả0,2,1; parser trả ORDER dù dữ liệu phát đúng và EFLG vẫn00. `can_io.h` mới ghi nhớ mảnh rollover RXB1 đang chờ, đọc nó trước RXB0 vừa được nạp lại, và kiểm tra rollover phát sinh trong lúc SPI đọc. Không sửa thư viện cài ngoài repo, không nới kiểm tra gói và không bỏ khóa. Test trước sửa thất bại, sau sửa cùng packet ghép thành công. Điều này chứng minh một lỗi phần mềm phù hợp với log, chưa chứng minh là nguyên nhân duy nhất trên robot thật.
 
