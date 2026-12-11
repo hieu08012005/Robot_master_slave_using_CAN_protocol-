@@ -1,8 +1,8 @@
 # Master 101: 7 AS5600, MCP2515 CAN, Wi-Fi/WebSocket
 
-**25/11/2026:** tự bắt đầu một lần sau zero + slave sẵn sàng liên tục 3 giây, giữ HOME 3 giây rồi theo encoder. Tốc độ 1°/40 ms, STOP/lỗi vẫn khóa tới thao tác cho phép mới. Xem [trình tự chạy và giới hạn HOME](../HUONG_DAN_CHAY_CAN101.md).
+**25/11/2026:** tự bắt đầu một lần sau zero + slave sẵn sàng liên tục 3 giây, giữ HOME 3 giây rồi theo encoder. Tốc độ 1°/40 ms, STOP/lỗi vẫn khóa tới thao tác cho phép mới. Xem [trình tự chạy và giới hạn HOME](../../../docs/archive/can101-operation.md).
 
-**Sửa UART ngày 23/11/2026:** `HardwareSerial.begin()` nhận **RX trước TX**. Code cũ gọi `43,44` bị đảo chân, khiến ROM vẫn in nhưng log chương trình/nhận lệnh qua USB–UART không hoạt động đúng. Đã sửa thành `UART_RX_PIN, UART_TX_PIN` = **44,43**. Lỗi này giải thích mất log ứng dụng; chưa xác nhận riêng trạng thái Wi-Fi vật lý. Cần nạp lại sketch. Có thể kiểm tra Serial riêng bằng [Serial_Boot_Test](../Serial_Boot_Test/README.md).
+**Sửa UART ngày 23/11/2026:** `HardwareSerial.begin()` nhận **RX trước TX**. Code cũ gọi `43,44` bị đảo chân, khiến ROM vẫn in nhưng log chương trình/nhận lệnh qua USB–UART không hoạt động đúng. Đã sửa thành `UART_RX_PIN, UART_TX_PIN` = **44,43**. Lỗi này giải thích mất log ứng dụng; chưa xác nhận riêng trạng thái Wi-Fi vật lý. Cần nạp lại sketch. Có thể kiểm tra Serial riêng bằng [Serial_Boot_Test](../../diagnostics/Serial_Boot_Test/README.md).
 
 Mở `code_master_101.ino` trong Arduino IDE. Nạp cho **ESP32-S3**. Nạp bản tương ứng `../code_slave_101/code_slave_101.ino` cho **Arduino Uno ATmega328P**. Hai sketch có đủ file `.c/.h` riêng và phải cập nhật đồng bộ `protocol.c/.h`, `can_io.h` khi thay giao thức.
 
@@ -147,8 +147,8 @@ Web hiện raw/góc tuyệt đối và trạng thái 7 encoder, góc mục tiêu
 
 ## Tài liệu và kiểm thử
 
-- `../tests_can101/run_tests.py`: host tests C cho giao thức, ghép gói, CRC, stop/rearm/watchdog/calibration.
-- `../tests_can101/web_smoke.cjs`: Chrome headless với WebSocket giả lập, kiểm tra desktop/mobile và trạng thái STOP. Không truy cập robot thật.
+- `../../tests/run_tests.py`: host tests C cho giao thức, ghép gói, CRC, stop/rearm/watchdog/calibration.
+- `../../tests/web_smoke.cjs`: Chrome headless với WebSocket giả lập, kiểm tra desktop/mobile và trạng thái STOP. Không truy cập robot thật.
 - `VALIDATION.md`: kết quả build/test và giới hạn.
 - [Microchip MCP2515 datasheet](https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP2515-Family-Data-Sheet-DS20001801K.pdf).
 - [NXP TJA1050 datasheet](https://www.nxp.com/docs/en/data-sheet/TJA1050.pdf).

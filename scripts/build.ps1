@@ -1,8 +1,8 @@
 param([string]$DistDirectory = 'dist')
 
 $ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-$pythonExe = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+$pythonExe = Join-Path (Get-Location).Path '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExe)) {
     throw 'Create .venv and install requirements.txt first; see README.md.'
 }

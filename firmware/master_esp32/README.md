@@ -2,7 +2,7 @@
 
 ## Nút vật lý
 
-[Sơ đồ chân và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave). GPIO4 đọc START NO, GPIO5 đọc STOP NC, GPIO6 đọc dừng khẩn NC. START báo sự kiện để app chạy chế độ đang chọn. STOP và dừng khẩn khóa trên ESP32 và hủy lệnh đang chờ.
+[Sơ đồ chân và trình tự thao tác](../../docs/operation.md#nút-vật-lý-trên-master-và-slave). GPIO4 đọc START NO, GPIO5 đọc STOP NC, GPIO6 đọc dừng khẩn NC. START báo sự kiện để app chạy chế độ đang chọn. STOP và dừng khẩn khóa trên ESP32 và hủy lệnh đang chờ.
 
 GPIO7 điều khiển còi chủ động active-high. Hai tiếng báo sau HOME, một tiếng dài hơn khi STOP, nhịp lặp khi tác động nút khẩn. Lệnh UART `RUN_NOTICE` từ app Internet phát mẫu âm RUN khi Nano xác nhận đã qua HOME. Lệnh này chỉ báo âm thanh.
 
@@ -18,13 +18,13 @@ Khung trạng thái v1 thêm `masterZero` (`0` chờ lệnh, `1` đang lấy m�
 
 ## Chẩn đoán slave RX và sửa đọc CAN — 28/11/2026
 
-Nạp lại cả master và Uno từ repo này để có bản sửa RX rollover; xem [phân tích/log slave](../code_slave_101/README.md). Khi RXB1 còn mảnh cũ và RXB0 nhận thêm mảnh mới, wrapper cũ ưu tiên RXB0 có thể đảo thứ tự. Wrapper mới giữ ưu tiên cho mảnh RXB1 đang chờ. Đã tái hiện và kiểm tra với driver MCP2515 thật + mô hình SPI, chưa kiểm chứng trên robot thật.
+Nạp lại cả master và Uno từ repo này để có bản sửa RX rollover; xem [phân tích/log slave](../slave_uno/README.md). Khi RXB1 còn mảnh cũ và RXB0 nhận thêm mảnh mới, wrapper cũ ưu tiên RXB0 có thể đảo thứ tự. Wrapper mới giữ ưu tiên cho mảnh RXB1 đang chờ. Đã tái hiện và kiểm tra với driver MCP2515 thật + mô hình SPI, chưa kiểm chứng trên robot thật.
 
 Uno mới gửi snapshot lỗi ID `0x304`, DLC8 `[v,tokenLow,tokenHigh,fault,seq,got,need,EFLG]`. Master log `[SLAVE RX] token=... fault=ORDER/CRC/POSE/... seq=... got=... need=... CAN=0xNN`. Đây chỉ là chẩn đoán, không gia hạn heartbeat hoặc tác động rearm/lease. Một snapshot chờ khi UART nghẽn, lọc frame lặp cùng token trong1 giây. Giữ log session hiện có. App đang dùng sẽ hiển thị dòng text này, không cần thay EXE.
 
 ## Quỹ đạo — 28/11/2026
 
-Dùng app mới và Uno mới; xem [hướng dẫn thao tác](../../../HUONG_DAN_QUY_DAO.md). Bổ sung `START RECORD_HOLD`, `START RECORD_FOLLOW`, `START PLAYBACK` trong cùng khung `@C boot epoch seq ...*XX`. HOLD giữ slave locked, phát STOP CAN như khi khóa và chỉ lấy mẫu encoder; không về HOME. FOLLOW về/giữ HOME trước khi ghi. PLAYBACK về HOME rồi tới điểm đầu bằng MOVE cũ; khi đã tới điểm đầu mới đặt `playbackReady=1` và phát TRACK. `TRACK J0 J1 J2 J3 J4 J5 J6 J7 40` có cùng kiểm tra giới hạn/J2 như MOVE, chỉ được nhận trong PLAYBACK. TRACK mới cần tới trong 500 ms sau HOME; HB vẫn riêng 100 ms, timeout 500 ms.
+Dùng app mới và Uno mới; xem [hướng dẫn thao tác](../../docs/trajectories.md). Bổ sung `START RECORD_HOLD`, `START RECORD_FOLLOW`, `START PLAYBACK` trong cùng khung `@C boot epoch seq ...*XX`. HOLD giữ slave locked, phát STOP CAN như khi khóa và chỉ lấy mẫu encoder; không về HOME. FOLLOW về/giữ HOME trước khi ghi. PLAYBACK về HOME rồi tới điểm đầu bằng MOVE cũ; khi đã tới điểm đầu mới đặt `playbackReady=1` và phát TRACK. `TRACK J0 J1 J2 J3 J4 J5 J6 J7 40` có cùng kiểm tra giới hạn/J2 như MOVE, chỉ được nhận trong PLAYBACK. TRACK mới cần tới trong 500 ms sau HOME; HB vẫn riêng 100 ms, timeout 500 ms.
 
 Mẫu gửi lên PC: `@R boot epoch sequence millis J0 J1 J3 J4 J5 J6 J7*XX\n`, XOR phần giữa `@` và `*`, sequence bắt đầu 0 mỗi lần ghi. Chu kỳ 20 ms, chỉ sau HOME trong FOLLOW. Đã áp dụng zero/gain/chiều/scale/giới hạn. Nếu UART không đủ chỗ, bỏ mẫu và tăng sequence/`recordDrops`; app phát hiện, hủy bản thiếu mẫu. Không log từng mẫu. Status khi ghi 5 Hz, còn lại 10 Hz. Lỗi định dạng UART được gom đếm tối đa một dòng/giây, không gia hạn watchdog.
 
@@ -38,13 +38,13 @@ App Robot6DOF mới có nhóm **Biên độ encoder kẹp**, ô hệ số và n�
 
 Khoảng chỉnh0,10…10,00, mặc định1,00 sau reset master. Ví dụ×3 đổi góc bóp khoảng10° thành góc lệnh khoảng30°. Công thức E7 là góc tương đối zero × chiều encoder × `ENCODER_GAINS[6]` × scale giao diện, sau đó chặn góc J7 trong[-76,87] theo cấu hình hiện tại. Scale điều chỉnh biên độ ánh xạ, `SPEED_SCALE` ở Uno điều chỉnh thời gian chuyển động. Hệ số chỉ nằm trong RAM, cần áp dụng lại sau reset. Đổi scale khi đang theo encoder sẽ tạo đích kẹp mới ở lần lấy mẫu tiếp theo. S-curve slave xử lý đích theo lịch đang dùng. Hệ số không thay đổi zero hoặc bật lại chuyển động đã khóa.
 
-Nạp `code_master_uart_101.ino` mới cho ESP32-S3 và dùng EXE Robot6DOF đã build lại. Bản app mới vẫn đọc được telemetry master cũ nhưng tắt nút áp dụng nếu thiếu trường hỗ trợ. Khi nạp lại, kiểm tra các tùy chỉnh `ENCODER_DIRECTIONS` bạn đã dùng cho robot.
+Nạp `master_esp32.ino` mới cho ESP32-S3 và dùng EXE Robot6DOF đã build lại. Bản app mới vẫn đọc được telemetry master cũ nhưng tắt nút áp dụng nếu thiếu trường hỗ trợ. Khi nạp lại, kiểm tra các tùy chỉnh `ENCODER_DIRECTIONS` bạn đã dùng cho robot.
 
 **28/11/2026:** dòng `[SLAVE SESSION]` được giữ lại trong bộ nhớ khi UART chưa đủ chỗ rồi gửi sau, thay vì bỏ mất. Nguyên nhânreason được lưu ngay tại lần đổi phiên, các status STOP sau đó không ghi đè bản ghi này. Uno mới sửa snapshot CH1/CH2 để tránh gửi telemetry J2 khác J1 trong khoảng cập nhật PWM lệch nhau một vòng lặp. Nạp cả hai firmware để có bản telemetry và log mới. App tiếp tục kiểm tra J2=J1 và XOR.
 
-**27/11/2026:** master bổ sung log `[SLAVE SESSION] old -> new reason=N CAN=0xNN PWM=N` khi mã phiên slave đổi trong lúc START/chạy, nếu đủ chỗ TX UART. reason1 khởi động,2 STOP,3 watchdog,4 CAN/gói MOVE,6 PWM. Cần nạp lại master để có log này. Uno S-curve mới sửa tốc độ I²C bị thư viện reset, chia giao dịch PWM để phục vụ CAN giữa các lần ghi và log nguyên nhân khóa đầu tiên. Xem [bản sửa slave](../code_slave_101/README.md). Các ghi chú bước1° dưới đây là lịch sử trước S-curve.
+**27/11/2026:** master bổ sung log `[SLAVE SESSION] old -> new reason=N CAN=0xNN PWM=N` khi mã phiên slave đổi trong lúc START/chạy, nếu đủ chỗ TX UART. reason1 khởi động,2 STOP,3 watchdog,4 CAN/gói MOVE,6 PWM. Cần nạp lại master để có log này. Uno S-curve mới sửa tốc độ I²C bị thư viện reset, chia giao dịch PWM để phục vụ CAN giữa các lần ghi và log nguyên nhân khóa đầu tiên. Xem [bản sửa slave](../slave_uno/README.md). Các ghi chú bước1° dưới đây là lịch sử trước S-curve.
 
-Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Dùng Uno `code_slave_101` bản sàn bước 20 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash sketch master lên Uno.
+Firmware cho app laptop `Robot6DOF.exe` bản 26/11/2026. Cắm USB-UART; 115200/8N1, RX44/TX43, USB CDC On Boot Disabled. Thư viện autowp-mcp2515; ESP32 Arduino 2.0.17 đã compile. Dùng Uno `slave_uno` bản sàn bước 20 ms, CAN125k/8MHz. Giữ HOME servo cũ. Không flash sketch master lên Uno.
 
 **Cập nhật phản hồi encoder:** nạp lại cả master và Uno. Encoder vẫn lấy mẫu 20 ms, gửi pose CAN mỗi 50 ms, giãn fragment 1 ms; khi theo encoder yêu cầu bước 1°/20 ms như mặc định Uno gốc. HOME/MANUAL/AUTO vẫn yêu cầu 40 ms. Chỉ nạp master sẽ còn bị Uno bản cũ ép 40 ms. Boot in `[TIMING] encoderStep=20 ms CANpose=50 ms; HOME/test step=40 ms`. UART0 cấu hình TX ring buffer 2048 byte trước begin; snapshot trạng thái chỉ ghi khi đủ chỗ (kèm dự phòng overhead), bỏ snapshot lúc nghẽn, không chờ truyền cả dòng trong vòng điều khiển. Không tăng baud/đổi protocol. App EXE hiện tại dùng được; watchdog 500 ms không đổi.
 

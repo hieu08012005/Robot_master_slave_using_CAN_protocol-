@@ -2,11 +2,11 @@ from pathlib import Path
 import shutil
 import subprocess
 root=Path(__file__).resolve().parents[1]
-master=root/'code_master_101'
-slave=root/'code_slave_101'
+master=root/'legacy'/'code_master_101'
+slave=root/'slave_uno'
 for name in ('protocol.h','protocol.c','can_io.h'):
     assert (master/name).read_bytes()==(slave/name).read_bytes(), name
-assert (master/'startup_gate.h').read_bytes()==(root/'Master_CAN_Angle_Test'/'startup_gate.h').read_bytes()
+assert (master/'startup_gate.h').read_bytes()==(root/'diagnostics'/'Master_CAN_Angle_Test'/'startup_gate.h').read_bytes()
 build=root/'.build'/'can_tests'
 build.mkdir(parents=True,exist_ok=True)
 exe=build/'can_tests.exe'
@@ -34,7 +34,7 @@ subprocess.run([shutil.which('g++'),'-std=c++17','-Wall','-Wextra','-Werror',
     str(Path(__file__).with_name('test_slave_sketch.cpp')),*slave_objects,
     '-o',str(sketch_exe)],check=True)
 subprocess.run([str(sketch_exe)],check=True)
-gateway=root/'internet_gateway_nano'
+gateway=root/'gateway_nano'
 for name in ('protocol.h','protocol.c','can_io.h'):
     assert (gateway/name).read_bytes()==(slave/name).read_bytes(),name
 gateway_objects=list(slave_objects)

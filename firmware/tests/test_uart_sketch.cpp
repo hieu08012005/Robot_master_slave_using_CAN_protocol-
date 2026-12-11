@@ -1,4 +1,4 @@
-#include "../code_master_uart_101/code_master_uart_101.ino"
+#include "../master_esp32/master_esp32.ino"
 #include "slave_state.h"
 #include <cassert>
 #include <iostream>

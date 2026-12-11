@@ -2,13 +2,13 @@
 
 ## Giao diện tiếng Anh và bảng nút Nano
 
-Mở `dist/NanoDiagnostics/Robot6DOF.exe`. Khung **Live camera** lớn ở trên, khung **3D robot preview** ở dưới. Kéo thanh chia dọc để chỉnh tỷ lệ. Các tab **Controls**, **Trajectories**, **Telemetry** nằm bên phải. Log thô từ board giữ nguyên nội dung để chẩn đoán.
+Mở `dist/Robot6DOF.exe`. Khung **Live camera** lớn ở trên, khung **3D robot preview** ở dưới. Kéo thanh chia để chỉnh tỷ lệ. Các tab **Controls**, **Trajectories**, **Telemetry** nằm bên phải.
 
 Chọn Camera ID rồi bấm **Start camera**. Với Internet, bật camera ở Slave và bấm **View slave camera** ở Master. App yêu cầu 1280 × 720 và hiện độ phân giải thật của ảnh nhận. Video Internet dùng 12 FPS, JPEG 82 và có bước giảm chất lượng xuống 65 nếu gói ảnh vượt giới hạn.
 
 ### Nút vật lý trên master và slave
 
-Nạp [ESP32-S3 UART101](firmware/can101/code_master_uart_101/code_master_uart_101.ino), [Uno B](firmware/can101/code_slave_101/code_slave_101.ino). Chế độ Internet cần [Nano A](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) và EXE mới trên cả hai máy. Nếu Uno từng chạy bản nút D3/D4 `dfa778c`, cần nạp lại Uno để chuyển bảng nút sang Nano.
+Nạp [ESP32-S3 UART101](../firmware/master_esp32/master_esp32.ino), [Uno B](../firmware/slave_uno/slave_uno.ino). Chế độ Internet cần [Nano A](../firmware/gateway_nano/gateway_nano.ino) và EXE mới trên cả hai máy. Nếu Uno từng chạy bản nút D3/D4 `dfa778c`, cần nạp lại Uno để chuyển bảng nút sang Nano.
 
 | Board | Nút | Đấu tiếp điểm khô từ chân tới GND của board |
 |---|---|---|
@@ -32,28 +32,18 @@ Nếu app hiện **Nano E-stop active • A4 contact open**, Nano báo đường
 
 ## Lấy lại mốc master từ app — 05/12/2026
 
-1. Nạp [firmware UART101 mới cho ESP32-S3](firmware/can101/code_master_uart_101/code_master_uart_101.ino) và mở EXE mới. Dùng chế độ **Cục bộ** hoặc **Internet – Master** trên máy cắm ESP32.
+1. Nạp [firmware UART101 mới cho ESP32-S3](../firmware/master_esp32/master_esp32.ino) và mở EXE mới. Dùng chế độ **Cục bộ** hoặc **Internet – Master** trên máy cắm ESP32.
 2. Bấm STOP nếu robot đang chạy, ghi hoặc phát quỹ đạo. Đặt tay master ở tư thế HOME mong muốn.
 3. Bấm **Zero master** và giữ tay master yên tới khi app báo **Master zero set • 50/50**. Thường mất khoảng một giây nếu cả 7 encoder ổn định. Nếu hết 10 giây, kiểm tra nam châm và thử lại.
 4. Bấm START khi muốn chạy. Việc lấy mốc đặt góc tương đối của 7 encoder về 0 và giữ slave khóa. Nó lưu mốc trong RAM của ESP32 đến lần reset tiếp theo.
 
-**Bản sửa RX CAN 28/11/2026:** nạp sketch từ `E:\App_robot_6dof\firmware\can101\code_master_uart_101` và `E:\App_robot_6dof\firmware\can101\code_slave_101` để có bản mới nhất. Các đường dẫn xuất `E:\code_robot6_dof` bên dưới là bản bàn giao cũ, chưa tự đồng bộ lần sửa này. Sửa đọc RXB0/RXB1 có thể đảo mảnh; bổ sung `[SLAVE RX]` phân biệt ORDER/CRC/POSE/BUS khi khóa reason4. Không đổi EXE, watchdog, góc/HOME hay START/STOP. Xem [README slave](firmware/can101/code_slave_101/README.md).
-
-Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. Không cần cài Python, Internet hoặc Wi-Fi ESP32. Camera USB chỉ hiển thị trên laptop đang chạy app.
-
-**Sửa bám encoder chậm (26/11):** nạp lại **cả ESP32 `code_master_uart_101` và Uno `code_slave_101`**. Theo encoder dùng 1°/20 ms (mặc định Uno gốc), CAN pose mỗi 50 ms; HOME/test thủ công/test tự động giữ 1°/40 ms. App EXE không đổi. Nếu chỉ nạp master, Uno cũ vẫn ép 40 ms. Boot master mới in `[TIMING] encoderStep=20 ms CANpose=50 ms; HOME/test step=40 ms`. UART TX có bộ đệm; bỏ snapshot nếu thiếu chỗ, không chờ log trong vòng điều khiển. Kẹp vẫn chờ tay đạt đích rồi mới chạy.
-
 ## Nạp đúng firmware
 
-- **ESP32-S3:** mở `E:\code_robot6_dof\code_master_uart_101\code_master_uart_101.ino`. Bản này không khởi tạo Wi-Fi/WebSocket. Không nạp nhầm `code_master_101` hoặc `Master_CAN_Angle_Test` cũ.
-- **Uno:** dùng `E:\code_robot6_dof\code_slave_101\code_slave_101.ino`, bản sàn bước 20 ms, vẫn nhận yêu cầu bước 40 ms. Không cần nút ARM. Cần nạp lại nếu đang dùng bản sàn 40 ms trước đó.
-- ESP32 chọn board **ESP32S3 Dev Module**, **USB CDC On Boot: Disabled**, cắm cổng ghi **UART/COM**. UART0 RX44/TX43, 115200/8N1. Thư viện MCP2515: **autowp-mcp2515** (`mcp2515.h`). Bản đã kiểm tra dùng Arduino ESP32 2.0.17.
-- Giữ dây CAN hiện có: **125000 bit/s**, thạch anh **8 MHz** ở cả hai module. ESP32: CS10/MOSI11/SCK12/MISO13. Uno: CS10/MOSI11/MISO12/SCK13. Xem README phần cứng cũ về nguồn và chuyển mức logic module TJA1050; không đưa MISO 5 V trực tiếp vào ESP32.
-- AS5600 E1…E7: SDA **20,21,47,48,45,0,35**, SCL chung **19**. Cấu hình này giữ nguyên bản đang hoạt động; GPIO35 không dùng được trên một số module có bộ nhớ Octal chiếm chân.
+Đối chiếu board, COM và đường dẫn sketch trong bảng nạp. ESP32-S3 dùng cổng **UART/COM**, **USB CDC On Boot Disabled** và UART 115200/8N1. Ở chế độ Internet, Nano A nối với Uno B qua CAN 125 kbit/s và dùng hai module MCP2515 thạch anh 8 MHz. [Sơ đồ dây và bảng chọn sketch](setup.md#9-cài-công-cụ-và-nạp-đúng-firmware)
 
-## Chạy lần đầu
+## Chạy lần đầu ở chế độ Local
 
-1. Đặt master thẳng ở tư thế mốc; đưa slave gần HOME cơ khí trước khi cấp chuyển động. Giữ master yên trong quá trình lấy mốc: chờ 3 giây sau boot rồi lấy 50 mẫu ổn định, khoảng 1 giây. App báo `zero 50/50` khi xong. Muốn lấy mốc mới: STOP, đặt lại master, RESET ESP32.
+1. Đặt Master ở tư thế mốc và đưa Slave gần HOME cơ khí trước khi cấp chuyển động. Giữ Master yên đến khi app báo `zero 50/50`. Có thể lấy mốc lại bằng nút **Zero master** khi đã STOP.
 2. Cấp nguồn slave/master và đóng Serial Monitor Arduino để giải phóng COM.
 3. Mở `Robot6DOF.exe`, **Quét COM**, chọn COM của **ESP32-S3**, bấm **Kết nối**. Chỉ đọc trạng thái; thao tác này không gửi START/HOME/góc. Nếu vẫn thấy log Wi-Fi cũ thì đang nạp sai sketch.
 4. Chọn một chế độ bên cạnh START. Chờ dữ liệu UART mới, CAN `0x00`, `slave=1`, `PWM=1`, trạng thái `LOCKED`. Chế độ encoder còn yêu cầu cả 7 cảm biến OK và `zero 50/50`.
@@ -71,7 +61,7 @@ Bản ngày 26/11/2026. Mở `dist/Robot6DOF.exe` để dùng màn hình mới. 
 | Test góc thủ công | Không cần master cơ khí/encoder tốt. START, chờ HOME xong, kéo thanh hoặc nhập số. Gửi giá trị cuối sau 100 ms dừng chỉnh, cập nhật pose 10 Hz. Nút HOME đặt tất cả về 0. |
 | Test tự động | Không cần thao tác encoder. START, HOME, rồi lần lượt từng khớp +10°, HOME, −10°, HOME; kẹp ±5°. Mỗi bước 3 giây, lặp tới STOP. |
 
-Đổi chế độ sau STOP. START mới luôn bắt đầu bằng HOME, không phát lại slider của phiên trước. Giới hạn robotAngle theo slave: J0 −80…97; J1/J2 −30…30; J3 −43…67; J4 −73…91; J5 −77…78; J6 −74…89; J7 −76…87 độ. J2 luôn bằng J1. Các giới hạn là giới hạn mã nguồn, không phải bảo đảm tránh va chạm mọi tư thế. Slave chia bước tay 1°/20 ms khi theo encoder, 1°/40 ms khi HOME/test; kẹp cũng chia bước, chạy sau khi tay đạt đích. 30° vẫn cần khoảng 0,6 giây chỉ tính các bước 20 ms, cộng trễ lấy mẫu/truyền và đáp ứng servo thật; không phải nhảy ngay tới góc đích.
+Đổi chế độ sau STOP. START mới bắt đầu bằng HOME. Giới hạn robotAngle tính theo độ. J0 từ −80 đến 97, J1/J2 từ −30 đến 30, J3 từ −43 đến 67, J4 từ −73 đến 91, J5 từ −77 đến 78, J6 từ −74 đến 89, J7 từ −76 đến 87. J2 luôn bằng J1. Uno nội suy MOVE theo đường cong S và chạy kẹp sau tay. TRACK dùng nội suy tuyến tính trên cả tám kênh khi phát quỹ đạo. [Điều khiển chuyển động trong firmware Uno](../firmware/slave_uno/README.md)
 
 HOME robotAngle bằng 0 tương ứng góc servo gốc **83,100,100,83,82,82,82,84**; không thay HOME của dự án cũ.
 
@@ -100,4 +90,4 @@ Các màn hình cũ vẫn giữ: `--uart-move` là giao thức MOVE trần riên
 
 ## Phát triển / kiểm thử
 
-Mã app vẫn trong `main.py`; UART, quét COM, camera và dựng asset chạy bằng QThread. Mở source: `.\.venv\Scripts\python.exe main.py --can-uart`. `build.ps1` chạy unittest, GUI/WebGL rồi đóng gói và kiểm tra EXE. `--smoke-test` dùng UART/camera giả lập, không mở COM thật. Xem `VALIDATION.md` về phạm vi đã kiểm tra; cần nghiệm thu riêng trên robot thật.
+Chạy mã nguồn bằng `.\.venv\Scripts\python.exe main.py --can-uart` từ thư mục gốc. UART, quét COM, camera và dựng tài nguyên chạy bằng QThread. `scripts/build.ps1` chạy kiểm thử, đóng gói và kiểm tra EXE. `--smoke-test` dùng UART/camera giả lập. [Phạm vi đã kiểm chứng](validation.md)

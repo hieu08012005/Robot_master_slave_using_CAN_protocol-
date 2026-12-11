@@ -1,7 +1,7 @@
 #include <cassert>
 #include <iostream>
 #include <SPI.h>
-#include "../code_slave_101/code_slave_101.ino"
+#include "../slave_uno/slave_uno.ino"
 uint32_t mockTime=0;
 uint8_t MCUSR=0;
 int mockOE=HIGH;

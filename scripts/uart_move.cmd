@@ -1,5 +1,5 @@
 @echo off
-cd /d "%~dp0"
+cd /d "%~dp0.."
 if exist "dist\Robot6DOF.exe" (
     start "" "dist\Robot6DOF.exe" --uart-move
 ) else if exist ".venv\Scripts\pythonw.exe" (

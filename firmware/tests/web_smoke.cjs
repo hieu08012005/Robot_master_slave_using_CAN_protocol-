@@ -1,9 +1,9 @@
-/* Run with: node tests_can101/web_smoke.cjs
+/* Run with: node firmware/tests/web_smoke.cjs
  * Uses installed Chrome and Playwright in .build/webtest. No hardware access. */
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const root=path.resolve(__dirname,'..');
 const {chromium}=require(path.join(root,'.build/webtest/node_modules/playwright'));
-const header=fs.readFileSync(path.join(root,'code_master_101/web_page.h'),'utf8');
+const header=fs.readFileSync(path.join(root,'legacy/code_master_101/web_page.h'),'utf8');
 const html=header.split('R"WEB(')[1].split(')WEB"')[0];
 (async()=>{
  const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});

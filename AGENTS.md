@@ -8,4 +8,4 @@
 - Motion is latched off after watchdog/E-stop. Keep manual Slave rearm and latest-value mailboxes; never replay queued motion commands or clear E-stop on heartbeat.
 - Keep Vietnamese user documentation and GUI text clear. Update README when wire protocols or operator flows change.
 - Run the relevant protocol/integration tests. For GUI or packaging changes, also run GUI and frozen EXE smoke tests. Real UDP loopback tests require network access in a restricted sandbox.
-- User explicitly requested: after completing changes, commit and push to `origin` on the private GitHub repo `hieu08012005/robot-6dof-controller`. Do not leave a finished commit unpushed. Do not store tokens, local environments, build output or logs in Git.
+- Commit and push completed changes to `origin`, `hieu08012005/Robot_master_slave_using_CAN_protocol-`. Keep the existing commit history. Do not push to the former repositories or store tokens, local environments, build output or logs in Git.

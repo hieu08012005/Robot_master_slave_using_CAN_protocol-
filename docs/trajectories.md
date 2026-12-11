@@ -4,8 +4,8 @@
 
 Mở `dist/Robot6DOF.exe`, kết nối COM master ESP32-S3 ở 115200/8N1. Bản này cần nạp lại cả hai sketch:
 
-- Master: `firmware/can101/code_master_uart_101/code_master_uart_101.ino`.
-- Uno: `firmware/can101/code_slave_101/code_slave_101.ino`.
+- Master: `firmware/master_esp32/master_esp32.ino`.
+- Uno: `firmware/slave_uno/slave_uno.ino`.
 
 Giữ các chân đấu, giới hạn góc, chiều encoder và HOME đã hiệu chuẩn của robot. Không nạp nhầm sketch giữa hai board. Các chế độ điều khiển cũ vẫn dùng được; master cũ sẽ không bật chức năng quỹ đạo, Uno cũ sẽ không cho phát lại. App nhận khả năng từ firmware, không suy đoán theo tên COM.
 

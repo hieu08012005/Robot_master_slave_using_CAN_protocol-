@@ -1,8 +1,9 @@
 param([ValidateRange(1024,65534)][int]$Port = 15050)
 $ErrorActionPreference = 'Stop'
-$exePath = Join-Path $PSScriptRoot 'dist\Robot6DOF.exe'
-$pythonPath = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
-$mainPath = Join-Path $PSScriptRoot 'main.py'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$exePath = Join-Path $projectRoot 'dist\Robot6DOF.exe'
+$pythonPath = Join-Path $projectRoot '.venv\Scripts\pythonw.exe'
+$mainPath = Join-Path $projectRoot 'main.py'
 $quotedMainPath = '"' + $mainPath + '"'
 $selectedPort = $null
 $candidatePorts = @($Port,15050,16050,17050,18050,23000,30000) | Select-Object -Unique
@@ -32,11 +33,11 @@ if ($null -eq $selectedPort) {
 Write-Output ('Selected control UDP ' + $selectedPort + ', video UDP ' + ($selectedPort+1))
 if (Test-Path -LiteralPath $exePath) {
     # These are interactive test windows that the user needs to see.
-    Start-Process -FilePath $exePath -ArgumentList @('--local-test','master','--port',$selectedPort) -WorkingDirectory $PSScriptRoot
-    Start-Process -FilePath $exePath -ArgumentList @('--local-test','slave','--port',$selectedPort) -WorkingDirectory $PSScriptRoot
+    Start-Process -FilePath $exePath -ArgumentList @('--local-test','master','--port',$selectedPort) -WorkingDirectory $projectRoot
+    Start-Process -FilePath $exePath -ArgumentList @('--local-test','slave','--port',$selectedPort) -WorkingDirectory $projectRoot
 } elseif (Test-Path -LiteralPath $pythonPath) {
-    Start-Process -FilePath $pythonPath -ArgumentList @($quotedMainPath, '--local-test', 'master','--port',$selectedPort) -WorkingDirectory $PSScriptRoot
-    Start-Process -FilePath $pythonPath -ArgumentList @($quotedMainPath, '--local-test', 'slave','--port',$selectedPort) -WorkingDirectory $PSScriptRoot
+    Start-Process -FilePath $pythonPath -ArgumentList @($quotedMainPath, '--local-test', 'master','--port',$selectedPort) -WorkingDirectory $projectRoot
+    Start-Process -FilePath $pythonPath -ArgumentList @($quotedMainPath, '--local-test', 'slave','--port',$selectedPort) -WorkingDirectory $projectRoot
 } else {
     throw 'Robot6DOF.exe and .venv are missing. Build/install first; see README.md.'
 }

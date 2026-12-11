@@ -1,19 +1,19 @@
 # Robot 6DOF qua Internet bằng hai laptop và Tailscale
 
-**Bản bảng nút Nano.** Mở `dist/EnglishDashboard/Robot6DOF.exe` ở cả hai máy. Nano đọc trực tiếp A3 (CHO PHÉP), A4 (DỪNG KHẨN), điều khiển còi A5. Chờ hai máy kết nối, bấm A3 trên Nano rồi START trên ESP32 hoặc app Master. `@G1` có `buttonsFresh=1` và `buttonFlags` từ Nano, bit 0 báo khẩn và bit 1 báo quyền. App chuyển tiếp hai trường cuối qua UDP trong `g`. [Đấu dây và cách dùng](HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
+**Bảng nút Nano.** Mở cùng bản `dist/Robot6DOF.exe` ở hai máy. Nano đọc trực tiếp A3 (CHO PHÉP), A4 (DỪNG KHẨN) và điều khiển còi A5. Chờ hai máy kết nối, bấm CHO PHÉP trên Nano rồi START trên ESP32 hoặc app Master. `@G1` có `buttonsFresh=1` và `buttonFlags` từ Nano. Bit 0 báo khẩn và bit 1 báo quyền. App chuyển tiếp hai trường cuối qua UDP trong `g`. [Đấu dây và cách dùng](operation.md#nút-vật-lý-trên-master-và-slave)
 
 **Bản triển khai ngày 29/11/2026.** Hệ thống cục bộ tại mốc `8dfac6e` đã được người vận hành thử trên robot. Phần Internet đã được thử bằng hai app qua UDP loopback với UART mô phỏng và bằng sketch cầu nối với logic Uno B trên máy tính. Việc đo độ trễ qua hai địa điểm và thử cơ cấu thật còn cần thực hiện tại robot.
 
-**Lấy lại mốc master từ 05/12/2026.** Trên laptop **Internet – Master**, dừng phiên, đặt tay master ở HOME rồi bấm **Lấy lại mốc master**. ESP32 lấy 50 mẫu yên qua lệnh UART cục bộ. Dùng EXE và firmware ESP32 mới. [Các bước lấy lại mốc](HUONG_DAN_APP_UART_CAN.md#lấy-lại-mốc-master-từ-app--05122026)
+**Lấy lại mốc master từ 05/12/2026.** Trên laptop **Internet – Master**, dừng phiên, đặt tay master ở HOME rồi bấm **Lấy lại mốc master**. ESP32 lấy 50 mẫu yên qua lệnh UART cục bộ. Dùng EXE và firmware ESP32 mới. [Các bước lấy lại mốc](operation.md#lấy-lại-mốc-master-từ-app--05122026)
 
 ### Chuẩn bị đúng phiên bản
 
 | Thiết bị | File cần dùng | Cách nhận biết |
 |---|---|---|
-| Cả hai laptop Windows | Cùng file `dist/Internet/Robot6DOF.exe` của bản bàn giao này. Nếu tự build bằng `build.ps1`, file mặc định nằm ở `dist/Robot6DOF.exe` | Hàng chọn COM có ba lựa chọn **Cục bộ**, **Internet – Master**, **Internet – Slave** |
-| ESP32-S3 cạnh tay master | [code_master_uart_101.ino](firmware/can101/code_master_uart_101/code_master_uart_101.ino) | Trạng thái UART có `encoderSourceV1=1`. App có thể yêu cầu `START SOURCE` khi ESP chỉ cắm USB và encoder |
-| Nano A mới cạnh robot | [internet_gateway_nano.ino](firmware/can101/internet_gateway_nano/internet_gateway_nano.ino) | UART 115200/8N1 tự xuất dòng `@G1` khoảng 10 lần/s. Chọn board **Arduino Nano** và cổng riêng của A khi nạp |
-| Uno B đang lái servo | [code_slave_101.ino](firmware/can101/code_slave_101/code_slave_101.ino) | Tiếp tục dùng bản CAN101 đã chạy tốt. Phát quỹ đạo cần bản có capability TRACK. COM thứ hai trong app Slave dùng đọc log B |
+| Cả hai laptop Windows | Cùng file `dist/Robot6DOF.exe` từ `scripts/build.ps1` | Hàng chọn COM có ba lựa chọn **Local**, **Internet – Master**, **Internet – Slave** |
+| ESP32-S3 cạnh tay master | [master_esp32.ino](../firmware/master_esp32/master_esp32.ino) | Trạng thái UART có `encoderSourceV1=1`. App có thể yêu cầu `START SOURCE` khi ESP chỉ cắm USB và encoder |
+| Nano A mới cạnh robot | [gateway_nano.ino](../firmware/gateway_nano/gateway_nano.ino) | UART 115200/8N1 tự xuất dòng `@G1` khoảng 10 lần/s. Chọn board **Arduino Nano** và cổng riêng của A khi nạp |
+| Uno B đang lái servo | [slave_uno.ino](../firmware/slave_uno/slave_uno.ino) | Tiếp tục dùng bản CAN101 đã chạy tốt. Phát quỹ đạo cần bản có capability TRACK. COM thứ hai trong app Slave dùng đọc log B |
 
 Trong Arduino IDE, mở file `.ino` ngay trong thư mục sketch có các file `.c/.h` đi kèm. Trước khi đổi từ cục bộ sang Internet, STOP phiên cũ và tách đầu CAN của ESP khỏi bus robot để A là nguồn lệnh duy nhất. Khi thử lần đầu, kiểm tra COM và trạng thái khi nguồn công suất servo đang ngắt. Khi thử có nguồn, bố trí người cạnh robot có thể ngắt nguồn servo.
 
@@ -28,7 +28,7 @@ Trong Arduino IDE, mở file `.ino` ngay trong thư mục sketch có các file `
 | Dừng và chẩn đoán | Heartbeat 100 ms, watchdog điều khiển 500 ms, token phiên slave, số thứ tự, CRC16, STOP ưu tiên. Có log ORDER/CRC/POSE/BUS và bản sửa thứ tự đọc RXB0/RXB1 | Chuyển chẩn đoán về cả hai app. Góc feedback hiện là góc lệnh PWM đã xuất; độ lệch cơ khí thực cần cảm biến riêng |
 | Mạng hai laptop cũ | Chế độ `--network-control` đã có UDP, heartbeat, kiểm tra phiên, đo RTT, video và thao tác cho phép chạy lại. Bộ dữ liệu cũ có 6 góc | Dùng lại kỹ thuật mạng và QThread. Phiên bản Internet mới phải mang đủ 7 góc, kẹp, chế độ TRACK và trạng thái CAN. Màn hình `--uart-move` có giao thức riêng |
 
-Cơ sở đối chiếu trong repo gồm [app và các giao thức](main.py), [cấu hình encoder đang dùng](firmware/can101/code_master_uart_101/app_config.h), [giao thức CAN](firmware/can101/code_slave_101/protocol.h), [giới hạn thật của Uno](firmware/can101/code_slave_101/protocol.c) và [hướng dẫn quỹ đạo](HUONG_DAN_QUY_DAO.md).
+Cơ sở đối chiếu trong repo gồm [app và các giao thức](../main.py), [cấu hình encoder đang dùng](../firmware/master_esp32/app_config.h), [giao thức CAN](../firmware/slave_uno/protocol.h), [giới hạn thật của Uno](../firmware/slave_uno/protocol.c) và [hướng dẫn quỹ đạo](trajectories.md).
 
 ## 2. Sơ đồ và vai trò hai Arduino
 
@@ -86,7 +86,7 @@ Chuẩn bị một Nano Classic ATmega328P 5 V / 16 MHz, cáp USB có dữ liệ
 | Uno B và MCP2515 B | Giữ SPI D10–D13 như bộ đã chạy | Uno B vẫn là slave nhận CAN |
 | Uno B A4/SDA, A5/SCL, D5 | PCA9685 SDA, SCL, OE tương ứng | Giữ bộ dây điều khiển PWM và nguồn servo hiện tại |
 
-Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**. Kiểm tra jumper/điện trở có sẵn trước khi gắn thêm. Với bus hai đầu đã ngắt nguồn, hai điện trở song song cho kết quả xấp xỉ 60 Ω giữa H và L. Đặt cả hai controller ở **125 kbit/s, MCP 8 MHz**. Giữ nguồn công suất servo riêng theo bộ đã hoạt động. Khi A và B đều cắm USB, nối mass tham chiếu theo sơ đồ, tránh nối chung hai đường +5 V từ hai cổng USB. Đối chiếu [pinout chính thức Nano Classic](https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf) và [dây robot đang dùng](firmware/can101/code_slave_101/README.md).
+Hai đầu bus đặt **mỗi đầu một điện trở 120 Ω giữa H và L**. Kiểm tra jumper/điện trở có sẵn trước khi gắn thêm. Với bus hai đầu đã ngắt nguồn, hai điện trở song song cho kết quả xấp xỉ 60 Ω giữa H và L. Đặt cả hai controller ở **125 kbit/s, MCP 8 MHz**. Giữ nguồn công suất servo riêng theo bộ đã hoạt động. Khi A và B đều cắm USB, nối mass tham chiếu theo sơ đồ, tránh nối chung hai đường +5 V từ hai cổng USB. Đối chiếu [pinout chính thức Nano Classic](https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf) và [dây robot đang dùng](../firmware/slave_uno/README.md).
 
 ## 4. Phần mềm trên mỗi thiết bị
 

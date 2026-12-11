@@ -2,8 +2,8 @@ from pathlib import Path
 import shutil
 import subprocess
 r=Path(__file__).resolve().parents[1]
-m=r/'code_master_uart_101'
-s=r/'code_slave_101'
+m=r/'master_esp32'
+s=r/'slave_uno'
 out=r/'.build'/'pc_uart_tests.exe'
 out.parent.mkdir(exist_ok=True)
 for name in ('protocol.c','protocol.h','can_io.h'):

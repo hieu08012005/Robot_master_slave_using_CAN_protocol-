@@ -3,8 +3,8 @@ import shutil
 import subprocess
 
 root = Path(__file__).resolve().parents[1]
-master = root / 'Master_CAN_Angle_Test'
-slave = root / 'code_slave_101'
+master = root / 'diagnostics' / 'Master_CAN_Angle_Test'
+slave = root / 'slave_uno'
 for name in ('protocol.c', 'protocol.h', 'can_io.h'):
     assert (master / name).read_bytes() == (slave / name).read_bytes(), name
 build = root / '.build' / 'can_tests'

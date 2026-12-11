@@ -1,4 +1,6 @@
 .venv/
+.build/
+.local/
 __pycache__/
 *.py[cod]
 build/
@@ -10,3 +12,4 @@ dist/
 .env
 *.pem
 *.key
+~$*.docx

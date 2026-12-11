@@ -1,6 +1,6 @@
 # Slave 101 — Uno nhận góc CAN
 
-**Bản bảng nút Nano.** Chuyển CHO PHÉP, dừng khẩn và còi sang Nano A (A3, A4, A5). Uno B nhận `STOP` CAN và áp dụng watchdog nếu mất lệnh. D3 mặc định tắt, D4 bỏ trống. Nếu Uno B đang chạy bản trước có hai nút D3/D4 thì nạp lại. [Sơ đồ và trình tự thao tác](../../../HUONG_DAN_APP_UART_CAN.md#nút-vật-lý-trên-master-và-slave)
+**Bản bảng nút Nano.** Chuyển CHO PHÉP, dừng khẩn và còi sang Nano A (A3, A4, A5). Uno B nhận `STOP` CAN và áp dụng watchdog nếu mất lệnh. D3 mặc định tắt, D4 bỏ trống. Nếu Uno B đang chạy bản trước có hai nút D3/D4 thì nạp lại. [Sơ đồ và trình tự thao tác](../../docs/operation.md#nút-vật-lý-trên-master-và-slave)
 
 ## Bỏ gói góc CAN lỗi
 
@@ -14,7 +14,7 @@ Trước khi bổ sung cơ chế bỏ gói góc lỗi, `reason4` gộp cả lỗ
 
 Đã tái hiện lỗi đọc với **autowp-mcp2515 1.3.1 thật** liên kết mô hình SPI/thanh ghi: mảnh0 ở RXB0, mảnh1 ở RXB1, mảnh2 vào RXB0 sau khi mảnh0 được đọc. `readMessage(frame*)` ưu tiên RXB0, trả0,2,1; parser trả ORDER dù dữ liệu phát đúng và EFLG vẫn00. `can_io.h` mới ghi nhớ mảnh rollover RXB1 đang chờ, đọc nó trước RXB0 vừa được nạp lại, và kiểm tra rollover phát sinh trong lúc SPI đọc. Không sửa thư viện cài ngoài repo, không nới kiểm tra gói và không bỏ khóa. Test trước sửa thất bại, sau sửa cùng packet ghép thành công. Điều này chứng minh một lỗi phần mềm phù hợp với log, chưa chứng minh là nguyên nhân duy nhất trên robot thật.
 
-Nạp lại `E:\App_robot_6dof\firmware\can101\code_slave_101\code_slave_101.ino` và master `E:\App_robot_6dof\firmware\can101\code_master_uart_101\code_master_uart_101.ino`. Không cần build/nạp lại app. Nếu còn khóa, gửi hai dòng ngay tại lỗi:
+Nạp lại `E:\App_robot_6dof\firmware\slave_uno\slave_uno.ino` và master `E:\App_robot_6dof\firmware\master_esp32\master_esp32.ino`. Không cần build/nạp lại app. Nếu còn khóa, gửi hai dòng ngay tại lỗi:
 
 ```text
 [LOCK] reason=4 token=52675 CAN=0x00 PWM=1
@@ -29,7 +29,7 @@ Ví dụ chỉ minh họa. Mã fault:1 DLC sai,2 ORDER sai thứ tự,3 SIZE qu�
 
 Uno mới quảng bá capabilities ID `0x303`, DLC4 `[version, tokenLow, tokenHigh, flags]` mỗi500 ms; bit0 báo hỗ trợ TRACK. ID `0x210` nhận các fragment cùng định dạng MOVE/CRC16/session, giới hạn góc và J2=J1 như trước, `stepDelay` bắt buộc40. Master UART/app mới chỉ sử dụng TRACK sau HOME và tới điểm đầu. Các ID cũ và thao tác khóa/heartbeat/watchdog500 ms giữ nguyên; capability không cho phép chạy, không thay heartbeat hay rearm.
 
-TRACK nội suy tuyến tính tất cả8 kênh, gồm kẹp, từ vị trí lệnh hiện tại tới đích mới trong40 ms, cập nhật15 ms. Đích mới thay đích đang theo; lặp đúng đích chỉ gia hạn watchdog, không khởi động lại nội suy. Không có hàng đợi phát lại. STOP/lỗi hủy TRACK và đích, giữ lệnh PWM cuối. MOVE thường rời chế độ TRACK và dùng S-curve cũ (tay trước, kẹp sau). `SPEED_SCALE` chỉ điều chỉnh S-curve, không đổi thời gian quỹ đạo PC. Chu kỳ15 ms và truyền CAN/Windows có sai số; đây là bám góc lệnh theo thời gian, không có phản hồi servo thực. Xem [hướng dẫn quỹ đạo](../../../HUONG_DAN_QUY_DAO.md).
+TRACK nội suy tuyến tính tất cả8 kênh, gồm kẹp, từ vị trí lệnh hiện tại tới đích mới trong40 ms, cập nhật15 ms. Đích mới thay đích đang theo; lặp đúng đích chỉ gia hạn watchdog, không khởi động lại nội suy. Không có hàng đợi phát lại. STOP/lỗi hủy TRACK và đích, giữ lệnh PWM cuối. MOVE thường rời chế độ TRACK và dùng S-curve cũ (tay trước, kẹp sau). `SPEED_SCALE` chỉ điều chỉnh S-curve, không đổi thời gian quỹ đạo PC. Chu kỳ15 ms và truyền CAN/Windows có sai số; đây là bám góc lệnh theo thời gian, không có phản hồi servo thực. Xem [hướng dẫn quỹ đạo](../../docs/trajectories.md).
 
 ## Telemetry hai servo vai — 28/11/2026
 
@@ -45,7 +45,7 @@ Kiểm thử sketch Uno thật với ngoại vi giả lập xác nhận không p
 
 Lịch ghi nhiều kênh liên tiếp ở bản trước có nguy cơ làm tràn hai bộ đệm RX của MCP2515 khi master gửi các mảnh MOVE cách1 ms. Đây là lỗi phần mềm đã sửa, phù hợp với lỗi xuất hiện lúc bắt đầu chuyển động nhiều trục. Log `SLAVE_SESSION_CHANGED` đơn lẻ chưa chứng minh nguyên nhân xảy ra trên board người dùng.
 
-Nạp lại Uno bằng sketch ở thư mục này. Có thể nạp thêm master `code_master_uart_101` mới để nhận dòng chẩn đoán ngay trong log app khi đổi phiên. Ví dụ sau chỉ minh họa cấu trúc:
+Nạp lại Uno bằng sketch ở thư mục này. Có thể nạp thêm master `master_esp32` mới để nhận dòng chẩn đoán ngay trong log app khi đổi phiên. Ví dụ sau chỉ minh họa cấu trúc:
 
 ```text
 [SLAVE SESSION] 20 -> 21 reason=4 CAN=0x00 PWM=1
@@ -57,7 +57,7 @@ Uno có log nguyên nhân khóa đầu tiên `[LOCK] reason=4 token=21 CAN=0x40 
 
 ## S-curve bậc 5 — 27/11/2026
 
-Nạp lại `code_slave_101.ino` cho Uno để dùng nội suy mới. Chỉnh `SPEED_SCALE` trong `slave_config.h`, mặc định `1.5f`. Ví dụ `1.0f` cho thời gian danh nghĩa gốc, `0.5f` chậm hơn và `2.0f` nhanh hơn. Khoảng hợp lệ là 0,05…10, cấu hình ngoài khoảng này dùng 1,0. Mỗi lần chỉnh cần biên dịch và nạp lại Uno.
+Nạp lại `slave_uno.ino` cho Uno để dùng nội suy mới. Chỉnh `SPEED_SCALE` trong `slave_config.h`, mặc định `1.5f`. Ví dụ `1.0f` cho thời gian danh nghĩa gốc, `0.5f` chậm hơn và `2.0f` nhanh hơn. Khoảng hợp lệ là 0,05…10, cấu hình ngoài khoảng này dùng 1,0. Mỗi lần chỉnh cần biên dịch và nạp lại Uno.
 
 Tay CH0…CH6 chuyển động đồng bộ theo `10t³−15t⁴+6t⁵`. Thời gian một đoạn là `max(150 ms, ceil(maxDelta × max(stepDelay,20) / SPEED_SCALE))`. Cập nhật góc số thực mỗi 15 ms rồi đổi sang PWM có làm tròn. Hai đầu đường cong có vận tốc và gia tốc lệnh bằng0, giữa đoạn nhanh hơn. Hệ số tốc độ điều chỉnh thời gian danh nghĩa, không bảo đảm vận tốc cơ khí servo tăng đúng tỉ lệ. Vận tốc đỉnh lý thuyết của đường cong bằng1,875 lần vận tốc trung bình đoạn.
 
@@ -71,7 +71,7 @@ Kiểm tra phần mềm đã đạt trên các mức `SPEED_SCALE`0,75/1/1,5/3, 
 
 **26/11/2026, bản app UART:** sàn `SLAVE_MIN_STEP_MS=20` thay 40. Master UART mới yêu cầu 20 ms khi theo encoder; HOME/test vẫn yêu cầu 40 ms và slave tôn trọng mức chậm hơn. Cần nạp lại cả Uno/master để sửa bám encoder chậm. Mỗi nhịp vẫn tối đa 1°, không chạy bù nhiều bước, không đổi HOME/giới hạn/STOP/watchdog. Kẹp vẫn chờ tay đạt đích. Các master cũ gửi 40 ms vẫn chạy 40 ms.
 
-**25/11/2026:** giới hạn bước 1°/40 ms cho cả tay và kẹp; master tự bắt đầu một lần sau điều kiện chờ. Xem [trình tự chạy đầy đủ](../HUONG_DAN_CHAY_CAN101.md).
+**25/11/2026:** giới hạn bước 1°/40 ms cho cả tay và kẹp; master tự bắt đầu một lần sau điều kiện chờ. Xem [trình tự chạy đầy đủ](../../docs/archive/can101-operation.md).
 
 **Bản 23/11/2026:** Uno tự bật PWM khi nhận **MOVE đầy đủ, đúng CRC/session/sequence/giới hạn**, heartbeat mới trong 300 ms và CAN/PWM tốt. Không cần nút ARM D4. Mặc định **không bắt buộc STOP D3** (`USE_PHYSICAL_STOP=0` trong `slave_config.h`), để D3/D4 trống được.
 
@@ -122,4 +122,4 @@ Servo chính dùng S-curve theo cấu hình27/11 ở trên; J2=J1. Kẹp J7 ch�
 
 STOP giữ setpoint PWM cuối, không cắt nguồn servo hoặc xác nhận tải đã dừng thực. Lỗi PWM đưa OE HIGH và cần khắc phục/khởi động lại. STOP D3 là tùy chọn; mạch dừng nguồn truyền động độc lập phụ thuộc hệ thực tế.
 
-EEPROM **0–1** dành riêng session; watchdog MCU 1 giây cần bootloader Uno Optiboot phù hợp. Xem [master](../code_master_101/README.md), [giao thức](../code_master_101/PROTOCOL.md), [master test](../Master_CAN_Angle_Test/README.md).
+EEPROM **0–1** dành riêng session; watchdog MCU 1 giây cần bootloader Uno Optiboot phù hợp. Xem [master](../legacy/code_master_101/README.md), [giao thức](../../docs/can-protocol.md), [master test](../diagnostics/Master_CAN_Angle_Test/README.md).

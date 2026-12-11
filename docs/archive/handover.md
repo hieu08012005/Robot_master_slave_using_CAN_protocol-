@@ -1,19 +1,21 @@
-# BÀN GIAO DỰ ÁN ROBOT 6-DOF — MASTER / SLAVE
+# Tài liệu bàn giao các phiên bản trước
 
-**Ghi/phát quỹ đạo 28/11/2026:** app mặc định có tab Quỹ đạo, lưu chương trình trên PC, mặc định ghi master khi slave giữ yên, tùy chọn slave chạy theo sau HOME. Phát lại cần master UART và Uno mới có TRACK; HOME → điểm đầu → phát theo thời gian → STOP. Xem [HUONG_DAN_QUY_DAO.md](HUONG_DAN_QUY_DAO.md). Mã vẫn trong `main.py`, thư viện file chạy QThread; mẫu riêng UART 50 Hz, status khi ghi 5 Hz và log chỉ theo sự kiện. Bộ kiểm thử mới `tests/test_trajectories.py`, smoke GUI source/frozen bao gồm ghi/lưu/phát/xóa. Repo origin hiện tại theo yêu cầu người dùng: [APp-code-robot-6-dof](https://github.com/hieu08012005/APp-code-robot-6-dof), repo cũ lưu ở remote previous-origin. Các số liệu và thông tin bàn giao bên dưới là lịch sử.
+Các ví dụ đường dẫn, phiên bản và kết quả bên dưới ghi lại cấu hình của từng mốc. Dùng [README hiện tại](../../README.md) để cài đặt bản đang bảo trì.
+
+**Ghi/phát quỹ đạo 28/11/2026:** app mặc định có tab Quỹ đạo, lưu chương trình trên PC, mặc định ghi master khi slave giữ yên, tùy chọn slave chạy theo sau HOME. Phát lại cần master UART và Uno mới có TRACK; HOME → điểm đầu → phát theo thời gian → STOP. Xem [HUONG_DAN_QUY_DAO.md](../trajectories.md). Mã vẫn trong `main.py`, thư viện file chạy QThread; mẫu riêng UART 50 Hz, status khi ghi 5 Hz và log chỉ theo sự kiện. Bộ kiểm thử mới `tests/test_trajectories.py`, smoke GUI source/frozen bao gồm ghi/lưu/phát/xóa. Repo origin hiện tại theo yêu cầu người dùng: [APp-code-robot-6-dof](https://github.com/hieu08012005/APp-code-robot-6-dof), repo cũ lưu ở remote previous-origin. Các số liệu và thông tin bàn giao bên dưới là lịch sử.
 
 **Sửa độ trễ bám encoder 26/11:** master UART dùng step 20 ms khi theo encoder và pose CAN 50 ms; Uno giảm sàn từ 40 xuống 20 ms. HOME/test vẫn 40 ms. Telemetry master thêm TX buffer và bỏ snapshot khi thiếu chỗ. Nạp lại cả hai firmware; app EXE không đổi. Test latency mô phỏng và compile ghi đầu VALIDATION.
 
-**Hiện tại 26/11/2026:** màn hình mặc định đã đổi sang UART/CAN một laptop, camera USB cục bộ, mô hình slave từ STEP và START thủ công. Đọc [HUONG_DAN_APP_UART_CAN.md](HUONG_DAN_APP_UART_CAN.md) và [firmware UART101](firmware/can101/code_master_uart_101/README.md) trước; các phần bên dưới là lịch sử hệ hai laptop/MOVE. Không dùng firmware Wi-Fi/test tự khởi động cũ cho app mặc định mới. `main.py` bổ sung các phần CAN protocol/shared state, QThreads, GUI và slave viewer; asset STEP nén ở cuối file. Giữ `--network-control`, `--uart-move` và các hợp đồng cũ. Trục 3D/kẹp cần hiệu chuẩn với robot; telemetry hiện là góc lệnh PWM, không phải cảm biến slave.
+**Hiện tại 26/11/2026:** màn hình mặc định đã đổi sang UART/CAN một laptop, camera USB cục bộ, mô hình slave từ STEP và START thủ công. Đọc [HUONG_DAN_APP_UART_CAN.md](../operation.md) và [firmware UART101](../../firmware/master_esp32/README.md) trước; các phần bên dưới là lịch sử hệ hai laptop/MOVE. Không dùng firmware Wi-Fi/test tự khởi động cũ cho app mặc định mới. `main.py` bổ sung các phần CAN protocol/shared state, QThreads, GUI và slave viewer; asset STEP nén ở cuối file. Giữ `--network-control`, `--uart-move` và các hợp đồng cũ. Trục 3D/kẹp cần hiệu chuẩn với robot; telemetry hiện là góc lệnh PWM, không phải cảm biến slave.
 
-**Cập nhật 27/10/2026:** đã bổ sung màn hình **3D + UART MOVE**, dùng HTML V4.1 người dùng cung cấp, thêm kẹp J7, bảy góc điều khiển và lệnh tám servo J0–J7 với J2=J1. Xem **mục 19** để tiếp nhận phần mới; các mốc 08–09/10 bên dưới là lịch sử bàn giao Master/Slave. Kết quả build/kiểm thử mới nhất xem đầu [VALIDATION.md](VALIDATION.md).
+**Cập nhật 27/10/2026:** đã bổ sung màn hình **3D + UART MOVE**, dùng HTML V4.1 người dùng cung cấp, thêm kẹp J7, bảy góc điều khiển và lệnh tám servo J0–J7 với J2=J1. Xem **mục 19** để tiếp nhận phần mới; các mốc 08–09/10 bên dưới là lịch sử bàn giao Master/Slave. Kết quả build/kiểm thử mới nhất xem đầu [VALIDATION.md](../validation.md).
 
 - **Ngày lập tài liệu:** 09/10/2026.
 - **Chủ dự án:** `hieu08012005`.
 - **Thư mục làm việc:** `E:\App_robot_6dof`.
 - **GitHub:** [hieu08012005/robot-6dof-controller](https://github.com/hieu08012005/robot-6dof-controller), repo **private**, nhánh `main`.
 - **Mốc mã nguồn ứng dụng khi bàn giao:** `95288f8b96aa0d7b3b9a38c15da13e960cc02c34`.
-- **Lần kiểm chứng phần mềm và build EXE được ghi nhận:** 08/10/2026, xem [VALIDATION.md](VALIDATION.md).
+- **Lần kiểm chứng phần mềm và build EXE được ghi nhận:** 08/10/2026, xem [VALIDATION.md](../validation.md).
 
 Tài liệu này phục vụ người tiếp nhận vận hành, tích hợp MCU và bảo trì mã nguồn. Lần cập nhật ngày 09/10 chỉ bổ sung tài liệu bàn giao; không thay đổi ứng dụng và không phải một lần nghiệm thu mới với phần cứng. Các kết quả đã đo, phần đã triển khai và phần chưa kiểm chứng được ghi riêng bên dưới.
 
@@ -423,7 +425,7 @@ Smoke mode thường kiểm tra vòng đời GUI. Smoke local Master kiểm tra 
 
 ## 13. Kiểm thử và bằng chứng đã ghi nhận
 
-Mốc kết quả dưới đây là **08/10/2026**, xem [VALIDATION.md](VALIDATION.md) để đối chiếu. Không diễn giải thành nghiệm thu robot thật.
+Mốc kết quả dưới đây là **08/10/2026**, xem [VALIDATION.md](../validation.md) để đối chiếu. Không diễn giải thành nghiệm thu robot thật.
 
 ### Danh sách 13 bài kiểm thử
 

@@ -10,8 +10,8 @@ parser.add_argument('--library', required=True, type=Path,
 args = parser.parse_args()
 tests = Path(__file__).resolve().parent
 root = tests.parent
-master = root / 'code_master_101'
-assert (master / 'can_io.h').read_bytes() == (root / 'code_slave_101/can_io.h').read_bytes()
+master = root / 'legacy' / 'code_master_101'
+assert (master / 'can_io.h').read_bytes() == (root / 'slave_uno/can_io.h').read_bytes()
 compiler = shutil.which('g++')
 assert compiler, 'g++ required'
 build = root / '.build/can_tests'

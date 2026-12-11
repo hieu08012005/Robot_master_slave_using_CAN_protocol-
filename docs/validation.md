@@ -41,7 +41,7 @@
 - `run_pc_uart_tests.py` đạt với sketch master UART thật + CAN/slave C thật và ngoại vi giả: HOLD không phát chuyển động, FOLLOW ghi sau HOME, PLAYBACK tay/kẹp cùng nhau, PWM lỗi và slave đổi phiên dừng ghi. UART đầy không chặn; tăng bộ đếm mẫu mất; giữ log kết thúc tới khi có chỗ; burst khung sai không quá một dòng log/giây. Trong1,2 giây ghi, ít nhất50 mẫu và tổng dữ liệu <12000 byte. Regression encoder30° vẫn **118 ms bước đầu / 418 ms tới đích** ở hai pha giả lập.
 - `run_tests.py` đạt, gồm TRACK và S-curve cũ ở SPEED_SCALE0,75/1/1,5/3; `run_angle_master_tests.py` đạt. Watchdog500 ms, checksum/session/J2=J1, newest mailbox, STOP và trình tự khởi động cũ giữ lại. TRACK dùng nhịp riêng40 ms (tick15 ms), gồm kẹp; SPEED_SCALE tiếp tục tác động S-curve ở các chế độ cũ và lúc vào điểm đầu.
 - Arduino CLI build đạt: ESP32-S3 UART **296149 byte flash /19632 byte RAM tĩnh**, Uno **16004 byte flash /859 byte RAM tĩnh**. Chưa upload board, chưa đo độ bám quỹ đạo/độ êm/độ trễ của servo và bus thật. Cần nạp cả master UART và Uno mới cùng EXE để dùng đầy đủ tính năng.
-- EXE: `E:\App_robot_6dof\dist\Robot6DOF.exe`, **168588937 byte**, SHA256 `2797E333127ECF0617FB5D6C7264CA8040D552DB35717584DFE2E22D6403ED64`. EXE/build/log không đưa vào Git. Hướng dẫn vận hành: [HUONG_DAN_QUY_DAO.md](HUONG_DAN_QUY_DAO.md).
+- EXE: `E:\App_robot_6dof\dist\Robot6DOF.exe`, **168588937 byte**, SHA256 `2797E333127ECF0617FB5D6C7264CA8040D552DB35717584DFE2E22D6403ED64`. EXE/build/log không đưa vào Git. Hướng dẫn vận hành: [HUONG_DAN_QUY_DAO.md](trajectories.md).
 
 ## 26/11/2026 — sửa phản hồi chậm khi theo encoder
 
@@ -57,7 +57,7 @@
 - `build.ps1` hoàn tất exit 0: **31/31 unittest**, source/frozen GUI UART-CAN, source/frozen native WebGL + loopback MOVE, source/frozen màn hình network cũ, frozen local Master/Slave. Test âm tính chiếm cổng UDP trả exit 1 đúng mong đợi. Các test mạng chạy có quyền loopback.
 - UART-CAN smoke dùng adapter giả: không TX khi mở COM, START thủ công, góc mới vào viewer slave, camera demo, STOP khóa và không phát lại MOVE. Không mở COM/camera vật lý. GUI đóng bất đồng bộ sau khi worker dừng.
 - Parser app kiểm tra XOR, schema, giới hạn, trạng thái cũ/trùng, đổi boot/epoch, START bị từ chối, STOP ưu tiên, hủy lệnh khi reconnect. Worker ghép khung UART bị chia nhỏ và gửi STOP khi ngắt.
-- C host tests mới `firmware/can101/tests_can101/run_pc_uart_tests.py` đạt, gồm parser UART nghiêm ngặt, thứ tự uint32, các góc đi qua bộ ghép CAN và `slave_state.c` thật; chia bước 1°/40 ms, STOP.
+- C host tests mới `firmware/tests/run_pc_uart_tests.py` đạt, gồm parser UART nghiêm ngặt, thứ tự uint32, các góc đi qua bộ ghép CAN và `slave_state.c` thật; chia bước 1°/40 ms, STOP.
 - Harness C++ biên dịch **file `.ino` UART mới thật** với Arduino/SPI/sensor mocks: boot không chạy, START/HOME, CAN đi qua state machine slave thật, STOP/epoch chống phát lại, heartbeat PC >500 ms, lỗi encoder E3 giữ nguyên nguyên nhân đầu tiên, mất status CAN. Đây là mô phỏng phần mềm, không kiểm chứng timing/điện trên board.
 - Arduino CLI compile `code_master_uart_101` đạt trên ESP32 core **2.0.17**, FQBN ESP32S3 CDC disabled: **286629 byte flash / 19528 byte RAM**. Không upload. Uno/Wi-Fi master/test cũ không sửa trong đợt này.
 - STEP người dùng chuyển thành **423 mesh / 356707 tam giác**, nhúng offline. Native WebGL hiển thị được trong source và frozen app; ảnh smoke đã kiểm tra. Trục/chiều 3D dựng từ hình học, chưa hiệu chuẩn cơ khí; độ mở kẹp chỉ minh họa. Góc viewer là PWM command telemetry, không phải feedback đo servo.
@@ -69,7 +69,7 @@ EXE mới: `E:\App_robot_6dof\dist\Robot6DOF.exe`, **168577949 byte**, SHA256:
 3FB3D9FFB85647CE8C61126AB39876258848072ACDF783383096FC8CC30771AA
 ```
 
-Chưa kiểm chứng: COM/camera USB thật, công suất/servo, độ êm thực tế, chiều/map từng khớp, độ chính xác trục CAD và độ mở kẹp. Xem [hướng dẫn chạy](HUONG_DAN_APP_UART_CAN.md); START bắt buộc, STOP/watchdog vẫn khóa, giữ HOME slave cũ.
+Chưa kiểm chứng: COM/camera USB thật, công suất/servo, độ êm thực tế, chiều/map từng khớp, độ chính xác trục CAD và độ mở kẹp. Xem [hướng dẫn chạy](operation.md); START bắt buộc, STOP/watchdog vẫn khóa, giữ HOME slave cũ.
 
 ## Cập nhật 27/10/2026 — 3D + UART MOVE
 

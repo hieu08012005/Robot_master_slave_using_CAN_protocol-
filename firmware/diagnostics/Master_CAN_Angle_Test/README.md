@@ -1,6 +1,6 @@
 # Master test góc CAN — ESP32-S3 → Uno code_slave_101
 
-**25/11/2026:** mặc định tự bắt đầu một lần sau slave tốt liên tục 3 giây, không cần gõ START lần đầu. HOME 3 giây rồi thử từng khớp; 1°/40 ms, kẹp cũng chia bước. STOP/lỗi hủy tự chạy. Xem [hướng dẫn đầy đủ](../HUONG_DAN_CHAY_CAN101.md).
+**25/11/2026:** mặc định tự bắt đầu một lần sau slave tốt liên tục 3 giây, không cần gõ START lần đầu. HOME 3 giây rồi thử từng khớp; 1°/40 ms, kẹp cũng chia bước. STOP/lỗi hủy tự chạy. Xem [hướng dẫn đầy đủ](../../../docs/archive/can101-operation.md).
 
 Mở **Master_CAN_Angle_Test.ino** trong Arduino IDE và nạp cho ESP32-S3. Slave Uno dùng **code_slave_101/code_slave_101.ino**, không dùng Receiver_Test của bài tutorial. Bản này không cần encoder, Wi-Fi, WebSocket hoặc máy tính phát góc; ESP32 tự tạo chuỗi tư thế sau điều kiện chờ tự bắt đầu ở lần boot; sau STOP/lỗi cần cho phép lại.
 
@@ -89,7 +89,7 @@ STOP của firmware giữ setpoint PWM cuối, không bảo đảm tải đã d�
 - `test_master.c/.h`: profile và trạng thái test, không phụ thuộc Arduino.
 - `protocol.c/.h`, `can_io.h`: copy nguyên từ slave để giữ giao thức/driver đồng nhất.
 - `.ino`: SPI/Serial và nhận status/telemetry, không có Wi-Fi/encoder.
-- Host test: `python tests_can101/run_angle_master_tests.py` từ thư mục cha. Liên kết master test với `protocol.c`, `slave_state.c` thật của slave; đi hết chu kỳ, góc servo trong giới hạn gốc, CRC/session, nội suy, STOP/START và tự chạy từ MOVE, mất status/MOVE, slave reset, buffer kẹt, tràn sequence/millis.
+- Host test: `python firmware/tests/run_angle_master_tests.py` từ thư mục gốc. Liên kết master test với `protocol.c`, `slave_state.c` thật của slave; đi hết chu kỳ, góc servo trong giới hạn gốc, CRC/session, nội suy, STOP/START và tự chạy từ MOVE, mất status/MOVE, slave reset, buffer kẹt, tràn sequence/millis.
 
 Kiểm chứng ngày **25/11/2026**:
 
