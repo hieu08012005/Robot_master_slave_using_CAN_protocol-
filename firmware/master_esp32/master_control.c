@@ -20,7 +20,7 @@ static bool healthy(const as5600_sample_t s[7])
             || gain[i]<=0 || (direction[i]!=1 && direction[i]!=-1)) return false;
     return true;
 }
-void master_init(master_control_t *m) { memset(m,0,sizeof(*m)); m->mode=MASTER_ZERO;m->gripper_scale=1.0f; }
+void master_init(master_control_t *m) { memset(m,0,sizeof(*m)); m->mode=MASTER_ZERO;m->gripper_scale=10.0f; }
 bool master_set_gripper_scale(master_control_t *m,float scale)
 {
     if(!isfinite(scale) || scale<0.1f || scale>10.0f)return false;

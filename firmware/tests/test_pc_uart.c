@@ -14,11 +14,11 @@ static void frame(const char *payload,char *line){
 static void gripper_scale_tests(void){
     const int directions[]=ENCODER_DIRECTIONS;
     master_control_t m;master_init(&m);as5600_sample_t sample[7]={{0}};
-    assert(m.gripper_scale==1.0f);
+    assert(m.gripper_scale==10.0f);
     for(unsigned i=0;i<7;i++)sample[i].raw=100;
     for(unsigned i=0;i<ZERO_SAMPLES;i++)master_sample(&m,sample,i*20);
     sample[0].raw=214;sample[6].raw=214;
-    master_sample(&m,sample,1000);assert(m.pose[7]==10*directions[6] && m.pose[0]==10*directions[0]);
+    master_sample(&m,sample,1000);assert(m.pose[7]==87 && m.pose[0]==10*directions[0]);
     assert(master_set_gripper_scale(&m,3));
     master_sample(&m,sample,1020);assert(m.pose[7]==30*directions[6] && m.pose[0]==10*directions[0]);
     assert(master_set_gripper_scale(&m,10));

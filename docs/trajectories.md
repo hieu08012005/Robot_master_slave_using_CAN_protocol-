@@ -29,7 +29,7 @@ Ghi file qua file tạm rồi đổi tên nguyên tử, tránh làm hỏng chư�
 
 1. Chọn chương trình đã lưu và bấm **Chạy quỹ đạo** khi slave đã khóa, kết nối tốt. Lưu hoặc bỏ bản ghi tạm trước.
 2. Slave về HOME và giữ HOME theo trình tự hiện có, rồi tới điểm đầu bằng chuyển động S-curve cũ. Khi master báo sẵn sàng, app mới bắt đầu đồng hồ quỹ đạo.
-3. App nội suy các mẫu theo thời gian và gửi đích mới nhất mỗi khoảng 40 ms. Uno dùng chế độ TRACK riêng để tay và kẹp chạy đồng thời theo thời điểm ghi; không đợi tay xong mới chạy kẹp. Kết thúc khi tới thời gian cuối và telemetry góc lệnh xác nhận điểm cuối; không xác nhận trong 5 giây thì dừng và báo lỗi.
+3. App nội suy các mẫu theo thời gian và gửi đích mới nhất mỗi khoảng 40 ms. Uno nội suy J0–J6 và cập nhật trực tiếp đích J7 khi nhận gói TRACK hợp lệ. Phát kết thúc khi hết thời gian và telemetry góc lệnh xác nhận điểm cuối. Sau 5 giây chờ xác nhận, app dừng và báo lỗi.
 4. Chỉ chạy **một lượt**, không tự lặp. STOP dùng chung ở đầu giao diện. Muốn chạy lần nữa cần chủ động bấm Chạy quỹ đạo.
 
 Phát theo thời gian gốc 1×. `SPEED_SCALE` của Uno tiếp tục dùng cho chuyển động S-curve ở HOME, tới điểm đầu và các chế độ cũ; không thay đổi đồng hồ TRACK. Trong TRACK, Uno nội suy tuyến tính tới đích mới trong 40 ms, cập nhật lệnh mỗi 15 ms. CAN, UART, lịch Windows và khả năng bám của servo tạo sai lệch thời gian; chưa xác nhận quỹ đạo hoặc độ êm trên robot thật. Trước khi vận hành, thử một bản ghi ngắn, nhỏ quanh HOME và đối chiếu robot thực. Mô hình 3D hiển thị góc lệnh PWM, không phải encoder trên slave.

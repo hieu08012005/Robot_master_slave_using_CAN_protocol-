@@ -61,12 +61,13 @@ static void safety_tests(void){
     assert(!slave_arm(&s,true,0));assert(!slave_pose(&s,&p,0));
     assert(!slave_heartbeat(&s,9,1,0));assert(slave_heartbeat(&s,10,1,0));
     assert(!slave_arm(&s,false,0));assert(slave_arm(&s,true,0));
-    assert(slave_pose(&s,&p,0));assert(s.target.delay_ms==20);assert(slave_step(&s,14)==0);
-    assert(slave_step(&s,15)==0x7f && s.position[0]>0 && s.position[7]==0);
+    assert(slave_pose(&s,&p,0));assert(s.target.delay_ms==20);
+    assert(slave_step(&s,14)==(1U<<GRIPPER_CHANNEL) && s.position[0]==0 && s.position[7]==20);
+    assert(slave_step(&s,15)==0x7f && s.position[0]>0);
     float stopped=s.position[0];
     assert(slave_lock(&s,LOCK_STOP));assert(s.token==11);
-    assert(slave_step(&s,50)==0 && s.position[0]==stopped && s.current[7]==0);
-    assert(s.target.angle[0]==s.current[0] && s.target.angle[7]==0);
+    assert(slave_step(&s,50)==0 && s.position[0]==stopped && s.current[7]==20);
+    assert(s.target.angle[0]==s.current[0] && s.target.angle[7]==20);
     assert(!slave_pose(&s,&p,20));assert(!slave_heartbeat(&s,10,2,20));
     assert(slave_heartbeat(&s,11,0,20));assert(!s.armed); // HB cannot rearm
     assert(!slave_heartbeat(&s,11,0,100));assert(s.heartbeat_at==20);
@@ -80,9 +81,7 @@ static void safety_tests(void){
     p.angle[0]=-5;assert(slave_pose(&s,&p,1300));
     slave_step(&s,1315);assert(s.position[0]<stopped);
     for(uint32_t now=1330;now<=1700;now+=15)slave_step(&s,now);
-    assert(s.current[0]==-5 && s.current[7]>0 && s.current[7]<20); // gripper ramps after arm
-    for(uint32_t now=1715;now<=2540;now+=15)slave_step(&s,now);
-    assert(s.current[7]==20);
+    assert(s.current[0]==-5 && s.current[7]==20);
     s.heartbeat_at=s.move_at=0xfffffff0U;assert(!slave_watchdog(&s,20));
     assert(slave_watchdog(&s,600));
 }
@@ -137,14 +136,14 @@ static void smooth_motion_tests(void){
         if(dt%10==0)assert(slave_pose(&s,&p,base+dt));
         float before[8];memcpy(before,s.position,sizeof(before));
         uint8_t change=slave_step(&s,base+dt);
-        if(change)assert((uint32_t)(s.step_at-base)==dt);
-        for(unsigned j=0;j<8;j++)assert(s.position[j]-before[j]>=-1.0f && s.position[j]-before[j]<=1.0f);
+        if(change&0x7f)assert((uint32_t)(s.step_at-base)==dt);
+        for(unsigned j=0;j<GRIPPER_CHANNEL;j++)assert(s.position[j]-before[j]>=-1.0f && s.position[j]-before[j]<=1.0f);
         assert(s.position[1]==s.position[2]);
-        if(s.phase==1)assert(s.position[7]==0);
+        assert(s.position[7]==5);
     }
     assert(!memcmp(s.current,p.angle,sizeof(s.current)));
     p.angle[7]=-5;assert(slave_pose(&s,&p,base+1000));
-    slave_step(&s,base+2000);assert(s.position[7]>4.0f && s.position[7]<5.0f); // One tick after stall.
+    assert(slave_step(&s,base+2000)==(1U<<GRIPPER_CHANNEL) && s.position[7]==-5);
     float stopped=s.position[7];
     slave_lock(&s,LOCK_STOP);slave_step(&s,base+3000);assert(s.position[7]==stopped);
     }
@@ -166,4 +165,4 @@ static void startup_tests(void){
     assert(!startup_gate_tick(&g,true,UINT32_MAX-1000U,3000));
     assert(startup_gate_tick(&g,true,1999,3000));
 }
-int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();smooth_motion_tests();startup_tests();puts("PASS: protocol/calibration/STOP/watchdog, quintic arm+gripper, newest target, one-shot boot auto-start and wrap");}
+int main(void){protocol_tests();safety_tests();auto_can_tests();calibration_tests();smooth_motion_tests();startup_tests();puts("PASS: protocol/calibration/STOP/watchdog, quintic arm and direct gripper, newest target, one-shot boot auto-start and wrap");}

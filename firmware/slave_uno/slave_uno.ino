@@ -211,11 +211,12 @@ void loop(){
     if(!waitingForPose)pendingPWM|=slave_step(&state,millis());
     // Service CAN/STOP/watchdog again between I2C transactions. A MOVE arrives
     // in1ms fragments; the MCP2515 has only two receive buffers.
+    const uint8_t firstPWM=pendingPWM&(1U<<GRIPPER_CHANNEL)?GRIPPER_CHANNEL:nextPWM;
     for(uint8_t offset=0;state.armed && offset<8;offset++){
-        uint8_t i=(nextPWM+offset)&7U;
+        uint8_t i=(firstPWM+offset)&7U;
         if(!(pendingPWM&(1U<<i)))continue;
         pendingPWM&=(uint8_t)~(1U<<i);
-        nextPWM=(i+1)&7U;
+        if(i!=GRIPPER_CHANNEL)nextPWM=(i+1)&7U;
         if(!writeJoint(i)){pwmOK=false;digitalWrite(PWM_OE,HIGH);stopRobot(LOCK_PWM);break;}
         break;
     }

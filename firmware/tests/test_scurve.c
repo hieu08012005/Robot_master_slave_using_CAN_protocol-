@@ -31,14 +31,14 @@ static void curve_and_speed(void){
         assert(fabsf(s.position[1]-s.position[0]/3.0f)<0.0001f);
         assert(s.position[1]==s.position[2]);
         assert(fabsf(s.position[3]+s.position[0]/2.0f)<0.0001f);
-        assert(s.position[7]==0);
+        assert(s.position[7]==10);
         assert(dt<=duration+15);
     }
     assert(middle_step>first_step*2 && middle_step>last_step*2);
     assert(s.position[0]==60 && s.position[3]==-30);
     assert(s.current[0]==60);
     slave_step(&s,base+duration+16);
-    assert(s.phase==2);
+    assert(s.phase==0);
 }
 
 static void latest_target_and_stop(void){
@@ -64,21 +64,22 @@ static void latest_target_and_stop(void){
     assert(!s.armed && slave_step(&s,duration+4000)==0);
 }
 
-static void gripper_preemption_and_stall(void){
+static void direct_gripper_and_watchdog(void){
     slave_state_t s;
     pose_t p={{0,0,0,0,0,0,0,20},20};
     start(&s,&p,100);
-    assert(s.phase==2);
-    slave_step(&s,2000);
-    assert(s.elapsed_ms==15 && s.position[7]>0 && s.position[7]<1);
-    float gripper=s.position[7];
+    assert(s.phase==0);
+    assert(slave_step(&s,100)==(1U<<GRIPPER_CHANNEL) && s.position[7]==20);
+    assert(slave_step(&s,101)==0);
     p.angle[0]=20;
     assert(slave_pose(&s,&p,2001));
     assert(s.phase==1);
+    p.angle[7]=87;assert(slave_pose(&s,&p,2002));
+    p.angle[7]=-76;assert(slave_pose(&s,&p,2003));
+    assert(slave_step(&s,2003)==(1U<<GRIPPER_CHANNEL) && s.position[7]==-76 && s.position[0]==0);
     slave_step(&s,2016);
-    assert(s.position[7]==gripper && s.position[0]>0);
-    s.heartbeat_at=s.move_at=2001;
-    assert(slave_watchdog(&s,2502));
+    assert(s.position[0]>0 && s.position[7]==-76);
+    assert(slave_watchdog(&s,2504));
     float arm=s.position[0];
     assert(slave_step(&s,3000)==0 && s.position[0]==arm && !s.phase);
 }
@@ -88,13 +89,16 @@ int main(void){
     pose_t streamed={{20,0,0,0,0,0,0,10},40};
     assert(slave_heartbeat(&stream,9,0,0));
     assert(slave_accept_track(&stream,&streamed,true,0));
-    assert(slave_step(&stream,15)==0x81 && stream.position[0]>0 && stream.position[7]>0);
+    assert(slave_step(&stream,0)==(1U<<GRIPPER_CHANNEL) && stream.position[7]==10);
+    assert(slave_step(&stream,15)==1 && stream.position[0]>0);
+    streamed.angle[7]=-10;
     assert(slave_accept_track(&stream,&streamed,true,20));
-    assert(stream.elapsed_ms==15); // Repeated waypoint must not restart interpolation.
+    assert(stream.elapsed_ms==15); // A gripper-only change must not restart the arm path.
+    assert(slave_step(&stream,20)==(1U<<GRIPPER_CHANNEL) && stream.position[7]==-10);
     slave_step(&stream,30);slave_step(&stream,45);
-    assert(stream.position[0]==20 && stream.position[7]==10 && stream.streaming);
+    assert(stream.position[0]==20 && stream.position[7]==-10 && stream.streaming);
     assert(slave_step(&stream,100)==0);
     slave_lock(&stream,LOCK_STOP);assert(!stream.streaming && !stream.phase);
-    curve_and_speed();latest_target_and_stop();gripper_preemption_and_stall();
+    curve_and_speed();latest_target_and_stop();direct_gripper_and_watchdog();
     printf("PASS: quintic curve, SPEED_SCALE=%g, synchronized fractional PWM, latest mailbox, STOP/watchdog, gripper, millis wrap and no stall burst\n",(double)SPEED_SCALE);
 }

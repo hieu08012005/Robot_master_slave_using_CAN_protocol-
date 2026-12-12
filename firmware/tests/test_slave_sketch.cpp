@@ -144,6 +144,27 @@ static void fragmentDiagnostics(){
     canbus.tx.clear();
 }
 
+static void directGripperPwm(){
+    const uint16_t token=state.token;
+    assert(slave_heartbeat(&state,token,0,mockTime));
+    unsigned writes=mockWrites;
+    const char open[]="MOVE 30 0 0 0 0 0 0 87 40\n";
+    queuePose(open,token,1);
+    loop();
+    assert(state.armed && state.phase==1 && outputPosition[7]==87);
+    assert(mockWrites==writes+1); // J7 PWM is written on the first pass, during arm motion.
+    queuePose(open,token,2);
+    loop();
+    assert(mockWrites==writes+1);
+    queuePose("MOVE 30 0 0 0 0 0 0 88 40\n",token,3);
+    loop();
+    assert(outputPosition[7]==87 && mockWrites==writes+1);
+    queuePose("MOVE 30 0 0 0 0 0 0 -76 40\n",token,4);
+    injectStop();
+    loop();
+    assert(!state.armed && outputPosition[7]==87 && mockWrites==writes+1 && !pendingPWM);
+}
+
 int main(){
     setup();
     assert(Wire.clock==400000); // PWM library begin deliberately resets it.
@@ -151,6 +172,7 @@ int main(){
     checkShoulderAndElbowPwmLimits();
     coherentTelemetry();
     fragmentDiagnostics();
+    directGripperPwm();
     unsigned writes=mockWrites;writeJoint(0);assert(mockWrites==writes);
     arm();
     for(unsigned n=0;n<12;n++){

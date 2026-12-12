@@ -36,7 +36,7 @@ CAN bổ sung ID `0x210` TRACK (cùng cấu trúc fragment/CRC16/session của M
 
 App Robot6DOF mới có nhóm **Biên độ encoder kẹp**, ô hệ số và nút **Áp dụng scale**. Kết nối UART, nhập hệ số rồi bấm áp dụng. Dòng “Master đang áp dụng ×…” lấy từ telemetry xác nhận của ESP32. Chọn chế độ **Theo7 encoder** để dùng hệ số này cho kẹp.
 
-Khoảng chỉnh0,10…10,00, mặc định1,00 sau reset master. Ví dụ×3 đổi góc bóp khoảng10° thành góc lệnh khoảng30°. Công thức E7 là góc tương đối zero × chiều encoder × `ENCODER_GAINS[6]` × scale giao diện, sau đó chặn góc J7 trong[-76,87] theo cấu hình hiện tại. Scale điều chỉnh biên độ ánh xạ, `SPEED_SCALE` ở Uno điều chỉnh thời gian chuyển động. Hệ số chỉ nằm trong RAM, cần áp dụng lại sau reset. Đổi scale khi đang theo encoder sẽ tạo đích kẹp mới ở lần lấy mẫu tiếp theo. S-curve slave xử lý đích theo lịch đang dùng. Hệ số không thay đổi zero hoặc bật lại chuyển động đã khóa.
+Khoảng chỉnh từ ×0,10 đến ×10,00, mặc định ×10,00 sau reset ESP32. E7 tính góc tương đối với zero, nhân chiều encoder, `ENCODER_GAINS[6]` và gain của app rồi kẹp góc J7 trong [−76°, +87°]. Đổi gain khi theo encoder cập nhật đích kẹp ở lần lấy mẫu tiếp theo. App hiển thị mức gain đã được ESP32 xác nhận. ESP32 lưu hệ số trong RAM và trở về mặc định sau reset.
 
 Nạp `master_esp32.ino` mới cho ESP32-S3 và dùng EXE Robot6DOF đã build lại. Bản app mới vẫn đọc được telemetry master cũ nhưng tắt nút áp dụng nếu thiếu trường hỗ trợ. Khi nạp lại, kiểm tra các tùy chỉnh `ENCODER_DIRECTIONS` bạn đã dùng cho robot.
 

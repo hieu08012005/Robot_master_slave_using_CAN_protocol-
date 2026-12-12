@@ -43,6 +43,8 @@ Watchdog 500 ms khóa khi mất điều khiển. Sau dừng khẩn hoặc hết 
 
 Biên góc lệnh của vai J1/J2 và khuỷu J3 là **−70° đến +70°** so với HOME, với J2 = J1. Để dùng hết biên này, cập nhật app và firmware trên các board tham gia chế độ đang dùng. [Bảng giới hạn từng khớp](docs/setup.md#73-thứ-tự-servo)
 
+J7 nhận góc đích trực tiếp ở vòng xử lý PWM kế tiếp. Gain encoder mặc định **×10** trên app và ESP32-S3. Log app báo khi lệnh J7 chạm biên hoặc trở lại trong khoảng, tối đa một dòng mỗi giây. [Vận hành và chẩn đoán](docs/operation.md)
+
 ## Cấu trúc thư mục
 
 ```text

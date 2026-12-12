@@ -29,7 +29,7 @@ Ví dụ chỉ minh họa. Mã fault:1 DLC sai,2 ORDER sai thứ tự,3 SIZE qu�
 
 Uno mới quảng bá capabilities ID `0x303`, DLC4 `[version, tokenLow, tokenHigh, flags]` mỗi500 ms; bit0 báo hỗ trợ TRACK. ID `0x210` nhận các fragment cùng định dạng MOVE/CRC16/session, giới hạn góc và J2=J1 như trước, `stepDelay` bắt buộc40. Master UART/app mới chỉ sử dụng TRACK sau HOME và tới điểm đầu. Các ID cũ và thao tác khóa/heartbeat/watchdog500 ms giữ nguyên; capability không cho phép chạy, không thay heartbeat hay rearm.
 
-TRACK nội suy tuyến tính tất cả8 kênh, gồm kẹp, từ vị trí lệnh hiện tại tới đích mới trong40 ms, cập nhật15 ms. Đích mới thay đích đang theo; lặp đúng đích chỉ gia hạn watchdog, không khởi động lại nội suy. Không có hàng đợi phát lại. STOP/lỗi hủy TRACK và đích, giữ lệnh PWM cuối. MOVE thường rời chế độ TRACK và dùng S-curve cũ (tay trước, kẹp sau). `SPEED_SCALE` chỉ điều chỉnh S-curve, không đổi thời gian quỹ đạo PC. Chu kỳ15 ms và truyền CAN/Windows có sai số; đây là bám góc lệnh theo thời gian, không có phản hồi servo thực. Xem [hướng dẫn quỹ đạo](../../docs/trajectories.md).
+TRACK nội suy tuyến tính J0–J6 trong 40 ms, cập nhật mỗi 15 ms. Đích tay mới thay đoạn đang nội suy. Lệnh lặp hoặc chỉ đổi J7 giữ nhịp nội suy tay. J7 nhận trực tiếp đích mới nhất cho cả MOVE và TRACK. STOP hoặc lỗi hủy đích chờ và giữ lệnh PWM cuối. `SPEED_SCALE` điều chỉnh thời gian đường cong S của J0–J6 trong MOVE. [Hướng dẫn quỹ đạo](../../docs/trajectories.md)
 
 ## Telemetry hai servo vai — 28/11/2026
 
@@ -63,7 +63,7 @@ Tay CH0…CH6 chuyển động đồng bộ theo `10t³−15t⁴+6t⁵`. Thời 
 
 Đang chạy một đoạn thì hoàn thành đoạn đó rồi lấy **đích mới nhất** đã nhận. Các đích trung gian được thay thế trong một mailbox. Lệnh lặp cùng đích duy trì watchdog mà không khởi động lại đường cong. Lựa chọn này theo trình tự đoạn chuyển động của mẫu được cung cấp, nên khi điều khiển liên tục bằng encoder có thể phải chờ hết đoạn hiện tại trước khi đổi hướng. Thay đổi `stepDelay` cũng có hiệu lực ở đoạn kế tiếp.
 
-Kẹp CH7 dùng cùng S-curve sau khi CH0…CH6 tới đích mới nhất. Nếu có đích tay mới trong khi kẹp đang chạy, kẹp giữ góc lệnh hiện tại, tay được chạy trước. STOP hoặc watchdog500 ms hủy ngay đoạn đang nội suy và đích chờ, giữ góc lệnh PWM cuối. Heartbeat không tự chạy lại. Vòng lặp phục vụ CAN/STOP/watchdog trong quá trình nội suy, không có `while` hoặc `delay` chờ hết chuyển động. Sau một vòng lặp bị chậm chỉ tiến một nhịp15 ms để tránh phát bước bù lớn.
+CH7 dùng trực tiếp góc hợp lệ mới nhất và được ưu tiên ghi PWM ở vòng xử lý đó. Uno đọc CAN rồi kiểm tra trạng thái dừng trước khi ghi. STOP và watchdog 500 ms hủy đích chờ, giữ lệnh PWM cuối. Sau một vòng lặp bị chậm, nội suy cánh tay tiến tối đa một nhịp 15 ms.
 
 Telemetry CAN vẫn là góc nguyên làm tròn từ góc PWM lệnh, không phải phản hồi đo servo. HOME, giới hạn và giao thức CAN tiếp tục theo bảng hiện có. Bản S-curve này thay bộ bước1° của các ghi chú lịch sử dưới đây. Serial Uno tiếp tục chỉ ghi log. Công thức và lịch chuyển động mới được tích hợp vào slave CAN của dự án.
 
@@ -118,7 +118,7 @@ Trên Uno, đặc biệt **SO/MISO=D12, SCK=D13**; không lấy nguyên thứ t�
 
 Heartbeat đơn lẻ, mảnh MOVE chưa đủ, sai CRC/token/sequence, vượt giới hạn hoặc PWM/CAN lỗi không mở khóa. STOP CAN hoặc watchdog 500 ms vẫn hủy mục tiêu; heartbeat không tự chạy lại. Sau dừng/lỗi, master giữ khóa tới **START mới** hoặc **Cho phép master gửi lại**; slave sau đó cần heartbeat đúng phiên và MOVE hợp lệ mới. Không phát lại lịch sử động tác. Token đổi khi slave chuyển từ chạy sang khóa để loại lệnh phiên trước.
 
-Servo chính dùng S-curve theo cấu hình27/11 ở trên; J2=J1. Kẹp J7 chạy S-curve sau tay. Status0x300 và góc lệnh PWM0x301/302 vẫn gửi khi CAN hoạt động. Góc PWM không phải góc đo cơ khí thực. Serial Uno chỉ xem log, không nhận MOVE bằng UART.
+Servo tay dùng đường cong S với MOVE. Hai servo vai nhận J2 = J1. J7 chạy trực tiếp theo đích. CAN gửi trạng thái ở 0x300 và góc lệnh PWM ở 0x301/302. Serial Uno dùng để xem log.
 
 STOP giữ setpoint PWM cuối, không cắt nguồn servo hoặc xác nhận tải đã dừng thực. Lỗi PWM đưa OE HIGH và cần khắc phục/khởi động lại. STOP D3 là tùy chọn; mạch dừng nguồn truyền động độc lập phụ thuộc hệ thực tế.
 

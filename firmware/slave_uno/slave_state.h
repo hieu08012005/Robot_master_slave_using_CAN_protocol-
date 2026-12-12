@@ -4,6 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#define GRIPPER_CHANNEL 7U
 typedef enum { LOCK_BOOT=1, LOCK_STOP, LOCK_TIMEOUT, LOCK_CAN, LOCK_SENSOR, LOCK_PWM } lock_reason_t;
 typedef struct {
     pose_t target;
@@ -12,7 +13,7 @@ typedef struct {
     float position[8], start[8];
     int16_t segment_goal[8];
     uint32_t duration_ms, elapsed_ms;
-    uint8_t phase; /* 0 idle, 1 synchronized arm, 2 gripper, 3 streamed pose */
+    uint8_t phase; /* 0 idle, 1 synchronized arm, 3 streamed arm pose */
     bool streaming;
     uint16_t token;
     bool armed, heartbeat_seen;

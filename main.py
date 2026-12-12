@@ -2070,6 +2070,7 @@ class MoveWindow(QMainWindow):
 
 # ---------------------- CAN master UART protocol / state --------------------
 CAN_LIMITS = ((-80, 97), (-70, 70), (-70, 70), (-73, 91), (-77, 78), (-74, 89), (-76, 87))
+DEFAULT_GRIPPER_GAIN = 10.0
 CAN_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
 RECORD_MODES = ("RECORD_HOLD", "RECORD_FOLLOW")
 TRAJECTORY_MAX_SAMPLES = 30000
@@ -3338,7 +3339,7 @@ class CanDemoUart:
         self.running = False
         self.source = "MANUAL"
         self.angles = [0]*8
-        self.gripper_scale = 1.0
+        self.gripper_scale = DEFAULT_GRIPPER_GAIN
         self.master_zero_at = None
         self.master_zero_revision = 0
         self.master_zero_state = 0
@@ -3454,6 +3455,8 @@ class CanWindow(QMainWindow):
         self.frame_time = 0
         self.demo = None
         self.requested_scale = None
+        self.last_gripper_limit = None
+        self.gripper_log_at = float("-inf")
         self.library_worker = None
         self.library_pending_refresh = False
         self.library_play_generation = None
@@ -3586,7 +3589,7 @@ class CanWindow(QMainWindow):
         scale_row = QHBoxLayout()
         self.gripper_scale = QDoubleSpinBox()
         self.gripper_scale.setRange(0.1, 10.0); self.gripper_scale.setDecimals(2)
-        self.gripper_scale.setSingleStep(0.1); self.gripper_scale.setValue(1.0)
+        self.gripper_scale.setSingleStep(0.1); self.gripper_scale.setValue(DEFAULT_GRIPPER_GAIN)
         self.gripper_scale.setPrefix("× ")
         self.scale_button = QPushButton("Apply gain")
         self.scale_button.setEnabled(False); self.scale_button.clicked.connect(self.apply_gripper_scale)
@@ -3594,7 +3597,7 @@ class CanWindow(QMainWindow):
         scale_layout.addLayout(scale_row)
         self.scale_status = QLabel("Waiting for the current gain")
         self.scale_status.setWordWrap(True); scale_layout.addWidget(self.scale_status)
-        self.gripper_scale.setToolTip("A gain of ×3 maps 10° at the master to a 30° command, within joint limits.")
+        self.gripper_scale.setToolTip("Default ×10. This scales the master encoder angle within the J7 limits.")
         rl.addWidget(scale_box)
         self.pose_box = QGroupBox("Manual joints • J2 follows J1"); form = QGridLayout(self.pose_box)
         self.spins = []
@@ -3998,6 +4001,17 @@ class CanWindow(QMainWindow):
         else:
             self.requested_scale = None
             self.scale_status.setText("Update master firmware to adjust gain." if fresh else "Waiting for master gain.")
+        if fresh and d["armed"] and d["state"] == "RUNNING" and not d["home"]:
+            angle = int(d["target"][7])
+            limit = angle if angle in CAN_LIMITS[-1] else None
+            now = time.monotonic()
+            if limit != self.last_gripper_limit and now - self.gripper_log_at >= 1.0:
+                self.log(f"Gripper J7 • command at limit {limit:+d}°" if limit is not None else
+                         "Gripper J7 • command returned within limits")
+                self.last_gripper_limit = limit
+                self.gripper_log_at = now
+        else:
+            self.last_gripper_limit = None
         self.connection_label.setText("● Controller online" if fresh else "○ Waiting for controller")
         ready = fresh and not lease and d["state"] == "LOCKED" and d["can"] and not d["err"] and d["slave"] and d["pwm"] and not d["armed"]
         if buttons:
@@ -4144,11 +4158,15 @@ def setup_can_smoke(window):
                 window.exit_code = 1; timer.stop(); window.close(); return
             window.mode.setCurrentIndex(1); window.demo.master_start_count += 1; phase = 1
         elif phase == 1 and d["state"] == "RUNNING" and not waiting:
+            if window.gripper_scale.value() != DEFAULT_GRIPPER_GAIN or d.get("gripperScale") != DEFAULT_GRIPPER_GAIN:
+                window.exit_code = 1; timer.stop(); window.close(); return
             window.gripper_scale.setValue(3.0); window.apply_gripper_scale(); phase = 4
         elif phase == 4 and d.get("gripperScale") == 3.0:
-            for spin, value in zip(window.spins, (1, 2, -3, 4, -5, 6, 7)): spin.setValue(value)
+            for spin, value in zip(window.spins, (1, 2, -3, 4, -5, 6, 87)): spin.setValue(value)
             window.submit_pose(); phase = 2
-        elif phase == 2 and window.viewer_pose == [1, 2, -3, 4, -5, 6, 7]:
+        elif phase == 2 and window.viewer_pose == [1, 2, -3, 4, -5, 6, 87]:
+            if window.log_view.toPlainText().count("Gripper J7 • command at limit +87°") != 1:
+                window.exit_code = 1; timer.stop(); window.close(); return
             window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_smoke.png"))
             window.stop_robot(); stopped_at = time.monotonic(); phase = 3
         elif phase == 3 and d["state"] == "LOCKED" and time.monotonic()-stopped_at > .7:
