@@ -100,6 +100,11 @@ THE SOFTWARE.
 """
 
 
+def format_motion_command(verb, angles, step_delay):
+    servos = (*angles[:2], angles[1], *angles[2:], step_delay)
+    return f"{verb} " + " ".join(map(str, servos))
+
+
 def encode_move(angles, step_delay=20) -> bytes:
     """MOVE J0 J1 J2 J3 J4 J5 J6 J7 stepDelay LF; J2 is always J1."""
     values = tuple(angles)
@@ -115,8 +120,7 @@ def encode_move(angles, step_delay=20) -> bytes:
             or not math.isfinite(step_delay) or int(step_delay) != step_delay
             or not 5 <= step_delay <= 40):
         raise ValueError("stepDelay phải là số nguyên 5..40 ms")
-    servos = [checked[0], checked[1], checked[1], *checked[2:]]
-    return ("MOVE " + " ".join(map(str, [*servos, int(step_delay)])) + "\n").encode("ascii")
+    return (format_motion_command("MOVE", checked, int(step_delay)) + "\n").encode("ascii")
 
 
 def validate_angles(values) -> tuple[float, ...]:
@@ -2065,7 +2069,7 @@ class MoveWindow(QMainWindow):
 
 
 # ---------------------- CAN master UART protocol / state --------------------
-CAN_LIMITS = ((-80, 97), (-30, 30), (-43, 67), (-73, 91), (-77, 78), (-74, 89), (-76, 87))
+CAN_LIMITS = ((-80, 97), (-70, 70), (-70, 70), (-73, 91), (-77, 78), (-74, 89), (-76, 87))
 CAN_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
 RECORD_MODES = ("RECORD_HOLD", "RECORD_FOLLOW")
 TRAJECTORY_MAX_SAMPLES = 30000
@@ -2602,7 +2606,7 @@ class CanSession:
                     self.trajectory_message = "Playing " + self.playback["name"]
                 elapsed = 0 if self.play_started is None else int((now-self.play_started)*1000)
                 pose = trajectory_pose(self.playback["samples"], self.play_ticks, elapsed+40 if self.play_started is not None else 0)
-                result.append(pack(encode_move(pose, 40).decode().strip().replace("MOVE ", "TRACK ", 1)))
+                result.append(pack(format_motion_command("TRACK", pose, 40)))
                 if self.play_started is not None and elapsed >= self.playback["duration_ms"]:
                     actual = tuple(self.data["angles"][i] for i in (0, 1, 3, 4, 5, 6, 7))
                     if self.data["anglesFresh"] and actual == self.playback["samples"][-1][1]:
@@ -2618,7 +2622,7 @@ class CanSession:
             self.sent_at = now
             result.append(pack("HB"))
             if not self.waiting and self.selected == "MANUAL":
-                result.append(pack(encode_move(self.pose, 40).decode().strip()))
+                result.append(pack(format_motion_command("MOVE", self.pose, 40)))
             return self.generation, result
 
 
@@ -3038,7 +3042,7 @@ class InternetRobotThread(IoThread):
             self.received_counter=counter
             track=self.op=="PLAYBACK"
             delay=20 if self.op in ("ENCODER","RECORD_FOLLOW") else 40
-            self.pending_board_pose=encode_move(q,delay).decode().strip().replace("MOVE","TRACK" if track else "MOVE",1)
+            self.pending_board_pose=format_motion_command("TRACK" if track else "MOVE",q,delay)
             self.target=q
             self.last_target=now
         else:

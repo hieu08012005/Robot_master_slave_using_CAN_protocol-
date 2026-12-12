@@ -53,6 +53,22 @@ static void checkTelemetryPairs(){
     }
     canbus.tx.clear();
 }
+
+static void checkShoulderAndElbowPwmLimits(){
+    const uint16_t endpointPulses[2][3]={{443,202,172},{202,443,414}};
+    for(uint8_t end=0;end<2;end++){
+        for(uint8_t joint=1;joint<=3;joint++){
+            state.position[joint]=end?70:-70;
+            assert(writeJoint(joint));
+            assert(lastPulse[joint]==endpointPulses[end][joint-1]);
+        }
+    }
+    for(uint8_t joint=1;joint<=3;joint++){
+        state.position[joint]=0;
+        assert(writeJoint(joint));
+    }
+}
+
 static void queuePose(const char *command,uint16_t token,uint8_t seq,int skipped=-1,
                       bool badCRC=false,uint16_t id=CAN_MOVE){
     uint8_t packet[WIRE_CAP];
@@ -132,6 +148,7 @@ int main(){
     setup();
     assert(Wire.clock==400000); // PWM library begin deliberately resets it.
     assert(mockOE==HIGH && !state.armed && mockWrites==8);
+    checkShoulderAndElbowPwmLimits();
     coherentTelemetry();
     fragmentDiagnostics();
     unsigned writes=mockWrites;writeJoint(0);assert(mockWrites==writes);

@@ -61,7 +61,7 @@ Nếu app hiện **Nano E-stop active • A4 contact open**, Nano báo đường
 | Test góc thủ công | Không cần master cơ khí/encoder tốt. START, chờ HOME xong, kéo thanh hoặc nhập số. Gửi giá trị cuối sau 100 ms dừng chỉnh, cập nhật pose 10 Hz. Nút HOME đặt tất cả về 0. |
 | Test tự động | Không cần thao tác encoder. START, HOME, rồi lần lượt từng khớp +10°, HOME, −10°, HOME; kẹp ±5°. Mỗi bước 3 giây, lặp tới STOP. |
 
-Đổi chế độ sau STOP. START mới bắt đầu bằng HOME. Giới hạn robotAngle tính theo độ. J0 từ −80 đến 97, J1/J2 từ −30 đến 30, J3 từ −43 đến 67, J4 từ −73 đến 91, J5 từ −77 đến 78, J6 từ −74 đến 89, J7 từ −76 đến 87. J2 luôn bằng J1. Uno nội suy MOVE theo đường cong S và chạy kẹp sau tay. TRACK dùng nội suy tuyến tính trên cả tám kênh khi phát quỹ đạo. [Điều khiển chuyển động trong firmware Uno](../firmware/slave_uno/README.md)
+Đổi chế độ sau STOP. START mới bắt đầu bằng HOME. Giới hạn robotAngle tính theo độ. J0 từ −80 đến 97, J1/J2 và J3 từ −70 đến 70, J4 từ −73 đến 91, J5 từ −77 đến 78, J6 từ −74 đến 89, J7 từ −76 đến 87. J2 luôn bằng J1. Uno nội suy MOVE theo đường cong S và chạy kẹp sau tay. TRACK dùng nội suy tuyến tính trên cả tám kênh khi phát quỹ đạo. [Điều khiển chuyển động trong firmware Uno](../firmware/slave_uno/README.md)
 
 HOME robotAngle bằng 0 tương ứng góc servo gốc **83,100,100,83,82,82,82,84**; không thay HOME của dự án cũ.
 

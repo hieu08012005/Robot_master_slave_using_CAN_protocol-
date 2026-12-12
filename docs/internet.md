@@ -109,8 +109,8 @@ Dùng độ nguyên tương đối so với HOME. Giữ thứ tự 7 giá trị 
 | Encoder | Chức năng | Kênh servo | Góc lệnh min…max |
 |---|---|---|---|
 | E1 | Đế | J0 | −80…97° |
-| E2 | Vai | J1 và J2 | −30…30° |
-| E3 | Khuỷu | J3 | −43…67° |
+| E2 | Vai | J1 và J2 | −70…+70° |
+| E3 | Khuỷu | J3 | −70…+70° |
 | E4 | Cổ tay 1 | J4 | −73…91° |
 | E5 | Cổ tay 2 | J5 | −77…78° |
 | E6 | Xoay đầu công tác | J6 | −74…89° |

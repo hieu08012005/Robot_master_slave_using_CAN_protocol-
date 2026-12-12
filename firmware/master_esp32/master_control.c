@@ -9,9 +9,9 @@ static const float gain[] = ENCODER_GAINS;
 _Static_assert(sizeof(direction)/sizeof(direction[0])==7,"Need seven directions");
 _Static_assert(sizeof(gain)/sizeof(gain[0])==7,"Need seven gains");
 static const int channel[7] = {0,1,3,4,5,6,7};
-/* J1/J2: giao hai gioi han servo vai => [-30,30]. Base bi PWM clamp 180. */
-static const int lower[7] = {-80,-30,-43,-73,-77,-74,-76};
-static const int upper[7] = {97,30,67,91,78,89,87};
+/* Keep the encoder limits in sync with the CAN pose limits. */
+static const int lower[7] = {-80,-70,-70,-73,-77,-74,-76};
+static const int upper[7] = {97,70,70,91,78,89,87};
 static int delta(int raw, int zero) { return ((raw-zero+6144)%4096)-2048; }
 static bool healthy(const as5600_sample_t s[7])
 {

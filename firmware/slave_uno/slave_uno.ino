@@ -27,8 +27,9 @@ uint32_t droppedPoses=0,lastDropReportAt=0;
 bool rxLogPending=false,rxDiagnosticPending=false,waitingForPose=false;
 const int16_t zeroAngle[8]={83,100,100,83,82,82,82,84};
 const int8_t direction[8]={1,-1,1,1,1,1,1,1};
-const int16_t minimum[8]={3,60,40,40,9,5,8,8};
-const int16_t maximum[8]={200,130,130,150,173,160,171,171};
+// HOME 100 (shoulder) and 83 (elbow) with joint limits of ±70 degrees.
+const int16_t minimum[8]={3,30,30,13,9,5,8,8};
+const int16_t maximum[8]={200,170,170,153,173,160,171,171};
 
 void printHexByte(uint8_t value){if(value<16)Serial.print('0');Serial.print(value,HEX);}
 void printCanDiagnostic(){

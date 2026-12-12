@@ -22,11 +22,18 @@ class CanProtocolTests(unittest.TestCase):
         bad = bytearray(frame); bad[10] ^= 1
         with self.assertRaises(ValueError): r.can_decode(bytes(bad))
         for changes in [dict(angles=[0]*7), dict(angles=[0, 1, 0, 0, 0, 0, 0, 0]),
-                        dict(angles=[0, 31, 31, 0, 0, 0, 0, 0]), dict(raw=[4096]*7),
+                        dict(angles=[0, 71, 71, 0, 0, 0, 0, 0]), dict(raw=[4096]*7),
                         dict(valid=[9]*7), dict(target=[float('nan')]*8), dict(boot=-1)]:
             with self.assertRaises(ValueError): r.can_decode(r.can_frame(json.dumps(state(**changes))))
-        self.assertEqual(r.can_pose((0, 30, 0, 0, 0, 0, 0))[1], 30)
-        with self.assertRaises(ValueError): r.can_pose((0, 31, 0, 0, 0, 0, 0))
+        for limit in (-70, 70):
+            angles = (0, limit, limit, 0, 0, 0, 0)
+            self.assertEqual(r.can_pose(angles), angles)
+        for value in (-71, 71):
+            for joint_index in (1, 2):
+                angles = [0] * 7
+                angles[joint_index] = value
+                with self.assertRaises(ValueError):
+                    r.can_pose(angles)
 
     def session(self):
         s = r.CanSession(); s.connect(True); s.update(state(), 1); return s
@@ -39,9 +46,9 @@ class CanProtocolTests(unittest.TestCase):
         cmds = s.commands(1.1)[1]; self.assertEqual(len(cmds), 1)
         self.assertIn(b"START MANUAL", cmds[0])
         s.update(state(t=200, state="RUNNING", armed=1), 1.2)
-        self.assertTrue(s.set_pose((1, 2, 3, 4, 5, 6, 7)))
+        self.assertTrue(s.set_pose((1, -70, 70, 4, 5, 6, 7)))
         cmds = s.commands(1.3)[1]
-        self.assertIn(b"MOVE 1 2 2 3 4 5 6 7 40", cmds[1])
+        self.assertIn(b"MOVE 1 -70 -70 70 4 5 6 7 40", cmds[1])
 
     def test_stop_priority_cancels_start_and_no_replay(self):
         s = self.session(); s.start("AUTO", 1.1); s.stop()

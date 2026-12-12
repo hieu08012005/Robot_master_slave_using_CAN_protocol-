@@ -198,8 +198,8 @@ class InternetTests(unittest.TestCase):
     def test_manual_stop_revokes_old_session(self):
         self.grant();self.assertTrue(self.app.start("MANUAL"))
         self.until(lambda:self.gateway.op=="MANUAL" and self.m.remote_started)
-        self.assertTrue(self.app.set_pose([1]*7))
-        self.until(lambda:self.gateway.q==[1]*8)
+        self.assertTrue(self.app.set_pose([1, 70, -70, 4, 5, 6, 7]))
+        self.until(lambda:self.gateway.q==[1, 70, 70, -70, 4, 5, 6, 7])
         sid=self.s.sid
         self.s.halt_request.set()
         self.until(lambda:not self.app.lease and not self.gateway.op)

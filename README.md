@@ -41,6 +41,8 @@ py -3.10 -m venv .venv
 
 Watchdog 500 ms khóa khi mất điều khiển. Sau dừng khẩn hoặc hết hạn, cần cấp quyền lại trước khi START. Mô hình 3D hiển thị góc lệnh PWM của Slave.
 
+Biên góc lệnh của vai J1/J2 và khuỷu J3 là **−70° đến +70°** so với HOME, với J2 = J1. Để dùng hết biên này, cập nhật app và firmware trên các board tham gia chế độ đang dùng. [Bảng giới hạn từng khớp](docs/setup.md#73-thứ-tự-servo)
+
 ## Cấu trúc thư mục
 
 ```text

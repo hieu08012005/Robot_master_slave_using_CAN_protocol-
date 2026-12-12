@@ -1,8 +1,8 @@
 #include "protocol.h"
 #include <stdio.h>
 #include <string.h>
-static const int16_t lo[8]={-80,-30,-30,-43,-73,-77,-74,-76};
-static const int16_t hi[8]={97,30,30,67,91,78,89,87};
+static const int16_t lo[8]={-80,-70,-70,-70,-73,-77,-74,-76};
+static const int16_t hi[8]={97,70,70,70,91,78,89,87};
 bool pose_valid(const pose_t *p) {
     if(p->delay_ms<5 || p->delay_ms>40 || p->angle[1]!=p->angle[2])return false;
     for(uint8_t i=0;i<8;i++)if(p->angle[i]<lo[i] || p->angle[i]>hi[i])return false;

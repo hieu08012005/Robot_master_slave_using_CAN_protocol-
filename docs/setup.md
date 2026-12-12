@@ -187,9 +187,9 @@ Mặc định `USE_PHYSICAL_STOP=0` trong `slave_config.h`, nên D3 không có c
 | PCA9685 | Servo | Encoder nguồn | Giới hạn robotAngle |
 |---|---|---|---|
 | CH0 | J0 đế | E1 | −80…+97° |
-| CH1 | J1 vai thứ nhất | E2 | −30…+30° |
-| CH2 | J2 vai thứ hai | E2 | −30…+30°, J2=J1 |
-| CH3 | J3 khuỷu | E3 | −43…+67° |
+| CH1 | J1 vai thứ nhất | E2 | −70…+70° |
+| CH2 | J2 vai thứ hai | E2 | −70…+70°, J2=J1 |
+| CH3 | J3 khuỷu | E3 | −70…+70° |
 | CH4 | J4 cổ tay 1 | E4 | −73…+91° |
 | CH5 | J5 cổ tay 2 | E5 | −77…+78° |
 | CH6 | J6 xoay đầu công tác | E6 | −74…+89° |

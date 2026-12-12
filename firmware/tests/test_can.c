@@ -19,14 +19,16 @@ static int transmit(assembly_t *a,const uint8_t *packet,size_t n,uint16_t token,
     return result;
 }
 static void protocol_tests(void){
-    pose_t p={{97,30,30,-43,91,78,-74,87},10},out;
+    pose_t p={{97,70,70,-70,91,78,-74,87},10},out;
     uint8_t packet[WIRE_CAP];size_t len=pose_packet(&p,packet);assert(len);
     char text[TEXT_CAP];assert(pose_text(&p,text,sizeof(text)));
-    assert(!strcmp(text,"MOVE 97 30 30 -43 91 78 -74 87 10\n"));
+    assert(!strcmp(text,"MOVE 97 70 70 -70 91 78 -74 87 10\n"));
     assert(text_crc((const uint8_t*)"123456789",9)==0x29B1);
     const char *invalid[]={"MOVE 0 0 1 0 0 0 0 0 10\n","MOVE 98 0 0 0 0 0 0 0 10\n","MOVE 0 0 0 0 0 0 0 0 4\n",
        "MOVE 0 0 0 0 0 0 0 0 10\nX","MOVE 0 0 0 0 0 0 0 0 10","MOVE 999999999999 0 0 0 0 0 0 0 10\n",
-       "MOVE 0 0 0 0 0 0 0 0 10 0\n","MOVE 0  0 0 0 0 0 0 0 10\n"};
+       "MOVE 0 0 0 0 0 0 0 0 10 0\n","MOVE 0  0 0 0 0 0 0 0 10\n",
+       "MOVE 0 -71 -71 0 0 0 0 0 10\n","MOVE 0 71 71 0 0 0 0 0 10\n",
+       "MOVE 0 0 0 -71 0 0 0 0 10\n","MOVE 0 0 0 71 0 0 0 0 10\n"};
     for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);i++)assert(!pose_parse((const uint8_t*)invalid[i],strlen(invalid[i]),&out));
     assembly_t a;assembly_reset(&a);
     assert(transmit(&a,packet,len,123,255,10,&out,-1)==1);assert(!memcmp(p.angle,out.angle,sizeof(p.angle)));
@@ -102,7 +104,7 @@ static void auto_can_tests(void){
     assert(!slave_accept_pose(&s,&p,true,323) && !s.armed);
     assert(!slave_heartbeat(&s,42,3,323));
     assert(slave_heartbeat(&s,43,0,324) && !s.armed);
-    bad=p;bad.angle[1]=31;bad.angle[2]=31;
+    bad=p;bad.angle[1]=71;bad.angle[2]=71;
     assert(!slave_accept_pose(&s,&bad,true,324) && !s.armed);
     assert(slave_accept_pose(&s,&p,true,325) && s.armed); // Current-session valid pose resumes.
     assert(slave_watchdog(&s,826) && !s.armed);
@@ -113,8 +115,13 @@ static void calibration_tests(void){
     for(unsigned i=0;i<7;i++)s[i].raw=4090;
     for(unsigned i=0;i<ZERO_SAMPLES;i++)master_sample(&m,s,i*20);
     assert(m.mode==MASTER_RUN && m.zero[6]==4090);
-    s[0].raw=1018;s[1].raw=1018;s[6].raw=1018;master_sample(&m,s,1000);
-    assert(m.pose[0]==90 && m.pose[1]==30 && m.pose[2]==30 && m.pose[7]==87);
+    const int directions[7]=ENCODER_DIRECTIONS;
+    for(unsigned i=0;i<7;i++)s[i].raw=(uint16_t)((4090+directions[i]*1024+4096)%4096);
+    master_sample(&m,s,1000);
+    assert(m.pose[0]==90 && m.pose[1]==70 && m.pose[2]==70 && m.pose[3]==70 && m.pose[7]==87);
+    for(unsigned i=1;i<=2;i++)s[i].raw=(uint16_t)((4090-directions[i]*1024+4096)%4096);
+    master_sample(&m,s,1010);
+    assert(m.pose[1]==-70 && m.pose[2]==-70 && m.pose[3]==-70);
     s[6].result=AS5600_MAGNET_WEAK;master_sample(&m,s,1020);assert(m.mode==MASTER_FAULT);
     s[6].result=AS5600_OK;master_sample(&m,s,1040);assert(m.mode==MASTER_FAULT);
     assert(master_rearm(&m,s,1040));assert(m.zero[6]==4090);

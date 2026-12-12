@@ -52,7 +52,7 @@ int main(void){
     frame("C 123 1 16 TRACK 0 1 0 2 3 4 5 6 40",line);assert(!pc_parse(line,&c));
     frame("C 123 1 17 TRACK 0 1 1 2 3 4 5 6 20",line);assert(!pc_parse(line,&c));
     const char *bad[]={"C -1 1 1 HB","C 4294967296 1 1 HB","C 1 1 1 START AUTO extra",
-      "C 1 1 1 MOVE 0 31 31 0 0 0 0 0 40","C 1 1 1 MOVE 0 2 1 0 0 0 0 0 40",
+      "C 1 1 1 MOVE 0 71 71 0 0 0 0 0 40","C 1 1 1 MOVE 0 2 1 0 0 0 0 0 40",
       "C 1 1 1 MOVE nan 0 0 0 0 0 0 0 40","C 1 1 1 HB ","C 1  1 1 HB","C 1 1 1 GRIP_SCALE nan","C 1 1 1 GRIP_SCALE 11","C 1 1 1 GRIP_SCALE 2 extra"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++){frame(bad[i],line);assert(!pc_parse(line,&c));}
     assert(pc_newer(0,UINT32_MAX));assert(!pc_newer(1,1));assert(!pc_newer(UINT32_MAX,0));

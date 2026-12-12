@@ -2,17 +2,18 @@ from pathlib import Path
 import shutil
 import subprocess
 root=Path(__file__).resolve().parents[1]
-master=root/'legacy'/'code_master_101'
+master=root/'master_esp32'
+legacy_master=root/'legacy'/'code_master_101'
 slave=root/'slave_uno'
 for name in ('protocol.h','protocol.c','can_io.h'):
     assert (master/name).read_bytes()==(slave/name).read_bytes(), name
-assert (master/'startup_gate.h').read_bytes()==(root/'diagnostics'/'Master_CAN_Angle_Test'/'startup_gate.h').read_bytes()
+assert (legacy_master/'startup_gate.h').read_bytes()==(root/'diagnostics'/'Master_CAN_Angle_Test'/'startup_gate.h').read_bytes()
 build=root/'.build'/'can_tests'
 build.mkdir(parents=True,exist_ok=True)
 exe=build/'can_tests.exe'
 gcc=shutil.which('gcc')
 assert gcc, 'GCC required'
-subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(slave),'-I',str(master),
+subprocess.run([gcc,'-std=c11','-Wall','-Wextra','-Werror','-pedantic','-I',str(slave),'-I',str(master),'-I',str(legacy_master),
     str(Path(__file__).with_name('test_can.c')),str(slave/'protocol.c'),str(slave/'slave_state.c'),str(master/'master_control.c'),'-lm','-o',str(exe)],check=True)
 subprocess.run([str(exe)],check=True)
 for scale in ('0.75', '1.0', '1.5', '3.0'):
