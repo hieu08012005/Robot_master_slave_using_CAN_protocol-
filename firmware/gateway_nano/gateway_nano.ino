@@ -15,7 +15,7 @@ test_master_t link;
 constexpr uint8_t PERMIT_PIN=A3, ESTOP_PIN=A4, BUZZER_PIN=A5;
 MomentaryButton permitButton;
 PanelBuzzer buzzer(BUZZER_PIN);
-bool localPermit=false, localEstop=false;
+bool localPermit=false, localEstop=false, programBlocked=false;
 uint32_t estopOpenAt=0;
 pose_t goal;
 uint32_t bootId, epoch=1, seq, hbAt, goalAt, startAt, homeAt, anglesAt, capAt, statusAt;
@@ -34,6 +34,7 @@ bool moving(){return link.mode!=TEST_LOCKED;}
 bool capable(uint32_t now){return cap && capToken==link.token && now-capAt<1500;}
 bool freshAngles(uint32_t now){return haveAngles && now-anglesAt<300;}
 void halt(uint8_t reason){
+    if(reason!=1)programBlocked=true; // Only a fresh local PERMIT clears a fault.
     const bool hadPermission=localPermit || moving();
     localPermit=false;
     if(hadPermission && !localEstop)buzzer.play(PanelBuzzer::STOP,millis());
@@ -62,6 +63,7 @@ void servicePanel(uint32_t now){
         if(pressed && !moving() && !localPermit && canOK && !errors && link.has_status &&
            now-link.status_at<300U && !link.slave_armed && link.pwm_ok && !link.slave_error){
             localPermit=true;
+            programBlocked=false;
             buzzer.play(PanelBuzzer::PERMIT,now);
         }
     }
@@ -70,10 +72,13 @@ void servicePanel(uint32_t now){
 void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootId || c.epoch!=epoch || (seenSeq && !pc_newer(c.seq,seq)))return;
     seq=c.seq;seenSeq=true;
+    if(c.op==PC_FAULT){halt(8);return;}
     if(c.op==PC_START && !moving() && canOK && !errors && c.mode!=PC_RECORD_HOLD){
-        if(!localPermit || localEstop || digitalRead(ESTOP_PIN)==HIGH)return;
+        const bool program=c.mode==PC_RECORD_FOLLOW || c.mode==PC_PLAYBACK;
+        if((!localPermit && !(program && !programBlocked)) || localEstop || digitalRead(ESTOP_PIN)==HIGH)return;
         if(c.mode==PC_PLAYBACK && !capable(now))return;
         if(!test_master_start(&link,now))return;
+        localPermit=true;
         mode=c.mode;why=0;home=true;homeHeld=firstGoal=trackReady=false;
         hbAt=goalAt=startAt=now;
         memset(&goal,0,sizeof(goal));goal.delay_ms=40;
@@ -157,7 +162,8 @@ void publish(uint32_t now){
             diagnosticPending=false;
         }else{
             statusAt=now;
-            const unsigned flags=(localEstop?BUTTON_ESTOP:0) | (localPermit?BUTTON_PERMIT:0);
+            const unsigned flags=(localEstop?BUTTON_ESTOP:0) | (localPermit?BUTTON_PERMIT:0) |
+                                 (!programBlocked && !localEstop?4U:0U);
             length=snprintf_P(output,sizeof(output),PSTR("@G1 %lu %lu %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %d %d %d %d %d %d %u %u"),
               (unsigned long)bootId,(unsigned long)epoch,(unsigned long)now,link.mode,home,trackReady,link.token,canOK,errors|link.slave_error,
               link.has_status && now-link.status_at<500,link.pwm_ok,link.slave_armed,link.slave_reason,

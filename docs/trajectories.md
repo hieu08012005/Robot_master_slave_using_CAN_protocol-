@@ -7,6 +7,8 @@ Mở `dist/Robot6DOF.exe`, kết nối COM master ESP32-S3 ở 115200/8N1. Bản
 - Master: `firmware/master_esp32/master_esp32.ino`.
 - Uno: `firmware/slave_uno/slave_uno.ino`.
 
+Chế độ Internet cần app mới ở **cả hai laptop** và nạp `firmware/gateway_nano/gateway_nano.ino` mới vào Nano để ghi chạy theo/phát mà không bấm CHO PHÉP. Không cần nạp robot để chạy các kiểm thử mô phỏng. Firmware cũ vẫn dùng được với luồng cấp quyền cũ.
+
 Giữ các chân đấu, giới hạn góc, chiều encoder và HOME đã hiệu chuẩn của robot. Không nạp nhầm sketch giữa hai board. Các chế độ điều khiển cũ vẫn dùng được; master cũ sẽ không bật chức năng quỹ đạo, Uno cũ sẽ không cho phát lại. App nhận khả năng từ firmware, không suy đoán theo tên COM.
 
 ## Tạo chương trình
@@ -27,7 +29,8 @@ Ghi file qua file tạm rồi đổi tên nguyên tử, tránh làm hỏng chư�
 
 ## Phát lại
 
-1. Chọn chương trình đã lưu và bấm **Chạy quỹ đạo** khi slave đã khóa, kết nối tốt. Lưu hoặc bỏ bản ghi tạm trước.
+1. Chọn chương trình đã lưu và bấm **▶ Chạy chương trình** khi slave đã khóa, kết nối tốt. Chọn tên trong danh sách chưa làm robot chạy. Lưu hoặc bỏ bản ghi tạm trước.
+   Với app mới trên cả hai laptop và firmware Nano mới, không cần bấm CHO PHÉP trong app Slave hoặc PERMIT trên Nano cho mỗi lượt chạy chương trình/ghi chạy theo. Sau E-stop, watchdog, lỗi hoặc mất kết nối, cần cấp quyền lại thủ công tại Slave. Ghi giữ yên vẫn không cần Slave.
 2. Slave về HOME và giữ HOME theo trình tự hiện có, rồi tới điểm đầu bằng chuyển động S-curve cũ. Khi master báo sẵn sàng, app mới bắt đầu đồng hồ quỹ đạo.
 3. App nội suy các mẫu theo thời gian và gửi đích mới nhất mỗi khoảng 40 ms. Uno nội suy J0–J6 và cập nhật trực tiếp đích J7 khi nhận gói TRACK hợp lệ. Phát kết thúc khi hết thời gian và telemetry góc lệnh xác nhận điểm cuối. Sau 5 giây chờ xác nhận, app dừng và báo lỗi.
 4. Chỉ chạy **một lượt**, không tự lặp. STOP dùng chung ở đầu giao diện. Muốn chạy lần nữa cần chủ động bấm Chạy quỹ đạo.

@@ -133,11 +133,11 @@ Giữ UART0 RX44/TX43, **115200/8N1**. Tận dụng framing ASCII `@payload*XX\n
 | Gói | Chiều, nhịp dự kiến | Ý nghĩa bên nhận |
 |---|---|---|
 | HELLO | Master → Slave mỗi 100 ms | Mang nonce của lần mở kết nối Master. STATUS phản hồi cùng nonce và echo số HELLO trong trường `ping` |
-| STATUS | Slave → Master mỗi 100 ms | Gồm `sid,seq,ping,allow,op,g,why,diag,drops,video`. `seq` làm challenge. `g` là mảng 25 số từ G1 hoặc null khi chưa có dữ liệu cầu đủ mới. `drops` đếm khoảng trống số POSE trong phiên |
+| STATUS | Slave → Master mỗi 100 ms | Gồm `sid,seq,ping,allow,program,op,g,why,diag,drops,video`. `allow` là quyền điều khiển tay; `program=true` cho phép một START RECORD_FOLLOW/PLAYBACK mới mà không cần nút cho phép. `seq` làm challenge. `g` là mảng 25 hoặc 27 số từ G1, hoặc null khi chưa có dữ liệu cầu đủ mới. `drops` đếm khoảng trống số POSE trong phiên |
 | START | Master → Slave | Mang sid đã cấp quyền, mode và echo. Master chờ STATUS có op phù hợp và trạng thái cầu STARTING/RUNNING. START được gửi lại khi chưa xác nhận. Slave đang chạy bỏ START trùng |
 | HB | Master → Slave mỗi 100 ms | Chứng minh Master còn chạy và thấy STATUS gần đây. Bản thân HB không tạo quyền hoặc thay cho mẫu điều khiển |
 | POSE | Master → Slave khoảng 20 Hz với MOVE, 25 Hz với TRACK | Kiểm tra sid, seq, echo, mode, nguồn mẫu và q[7]. Chỉ giữ đích mới nhất. Khi mất một datagram trực tiếp, dùng đích mới kế tiếp nếu còn hạn. Không gửi bù cả hàng lệnh |
-| STOP | Master → Slave khi thao tác/lỗi | STOP đi trước kiểm tra thứ tự POSE. Slave thu quyền, đổi sid và gửi `!` tới cầu. Khi người ở Slave bấm STOP, hành động này thực hiện ngay tại Slave. Master thấy sid mới qua STATUS. Khóa của Uno B được đọc riêng qua cờ armed |
+| STOP | Master → Slave khi thao tác/lỗi | STOP đi trước kiểm tra thứ tự POSE. Slave thu quyền, đổi sid và gửi `!` tới cầu. `fault=false` chỉ khi kết thúc chương trình hoặc STOP chủ động; lỗi có `fault=true` (thiếu trường cũng xem là lỗi), gửi thêm `FAULT` tới Nano để giữ khóa chương trình đến lần PERMIT mới. Master thấy sid mới qua STATUS. Khóa của Uno B được đọc riêng qua cờ armed |
 | Chẩn đoán trong STATUS | Slave → Master | `why` cho biết nguyên nhân ở app Slave, `diag` chuyển chẩn đoán CAN gần nhất. `g` có token, lỗi cầu, lỗi slave và cờ góc mới |
 
 **Độ mới qua hai đồng hồ.** Slave lưu giờ monotonic khi phát từng challenge. Chỉ nhận gói điều khiển có echo của challenge thuộc phiên và còn dưới 500 ms tính từ khi phát. Master cũng hết hạn nếu không còn STATUS mới trong 500 ms. Dùng đồng hồ cục bộ để đo tuổi mẫu ESP/COM, khoảng ngừng và RTT. Không lấy hai giờ Windows trừ nhau. Với encoder đứng yên, số mẫu vẫn phải tiến dù bảy góc bằng lần trước; khi ESP ngừng lấy mẫu, Master phải ngừng cấp đích và phát STOP. Mẫu sai không gia hạn watchdog. Bản tin JSON không cần gửi toàn bộ log hoặc dữ liệu mesh 3D.
@@ -146,12 +146,16 @@ Giữ UART0 RX44/TX43, **115200/8N1**. Tận dụng framing ASCII `@payload*XX\n
 
 UART cầu dùng **115200/8N1**, XOR và LF, tối đa 150 byte trước LF. App nhận diện cầu qua `@G1`. Lệnh có dạng `@C boot epoch seq START mode*XX`, cùng tiền tố cho `HB`, `MOVE ...`, `TRACK ... 40`. Byte `!` yêu cầu khóa ngay. `XX` là checksum XOR hai chữ số hex. App Slave tạo frame UART sau khi kiểm tra gói Internet.
 
+Bản chương trình 21/12/2026 thêm `@C boot epoch seq FAULT*XX`: khóa và chốt lỗi tại Nano, `reasonA=8`. `!` sau đó không xóa chốt. `START RECORD_FOLLOW` và `START PLAYBACK` được nhận khi Nano khỏe, E-stop đóng và chưa chốt lỗi, dù chưa nhấn PERMIT; các chế độ khác vẫn cần PERMIT. Sau lỗi/watchdog/E-stop, nhả rồi bấm PERMIT mới mở lại quyền. START luôn là thao tác chủ động; HB không cấp quyền.
+
 Cầu trả trạng thái ASCII ở 10 Hz và gửi D1 khi nhận chẩn đoán lỗi trên CAN. Thứ tự trường đúng theo firmware:
 
 ```text
 @G1 boot epoch millis state home trackReady token canOK err onlineB pwmOK armedB reasonB trackCap anglesFresh reasonA mode q0 q1 q2 q3 q4 q5 q6 q7*XX
 @D1 token fault seq got need eflg*XX
 ```
+
+Firmware Nano có bảng nút nối thêm `panelFresh panelFlags` trước `*XX`, tổng 27 số. Bit 0 của `panelFlags` là E-stop, bit 1 là quyền nút PERMIT, bit 2 là quyền START chương trình không cần nút (không chốt lỗi và E-stop đóng). App vẫn kiểm tra độ mới UART, CAN/PWM, trạng thái khóa và challenge mạng trước START. Nano cũ không có bit 2 vẫn yêu cầu cấp quyền như trước; cần cập nhật app cả hai laptop và Nano để bỏ nút cho chương trình.
 
 `state` bằng 0/1/2 tương ứng LOCKED/STARTING/RUNNING. Mode 0…5 lần lượt là ENCODER, MANUAL, AUTO, RECORD_HOLD, RECORD_FOLLOW, PLAYBACK. Ghi giữ yên chạy tại Master. `reasonA` bằng 0 khi chưa có lỗi, 1 khi nhận STOP, 2 khi thiếu heartbeat/đích, 3 khi HOME quá hạn, 4 khi đổi token, 5 khi lỗi trạng thái/CAN/capability và 6 khi bộ phát CAN tự khóa. `reasonB` do Uno B trả về. Khi A chưa xác nhận HOME, A chỉ phát đích HOME. Với PLAYBACK, A yêu cầu MOVE đến điểm đầu rồi mới cho phép TRACK.
 

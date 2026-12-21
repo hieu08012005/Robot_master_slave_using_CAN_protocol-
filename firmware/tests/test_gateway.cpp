@@ -57,12 +57,12 @@ static void step(unsigned ms,bool keep=true){
 int main(){
     slave_init(&robot,12);assembly_reset(&assembler);setup();step(200);
     assert(!moving() && !robot.armed && Serial.text.find("@G1 ")!=std::string::npos);
-    feed("START PLAYBACK");step(100);assert(!moving());
-    mockPins[PERMIT_PIN]=HIGH;step(40);
-    mockPins[PERMIT_PIN]=LOW;step(40);
-    assert(localPermit && !moving() && mockPins[BUZZER_PIN]==HIGH);
+    assert(!localPermit && !programBlocked);
+    feed("START MANUAL");step(100);assert(!moving());
     feed("START PLAYBACK");step(1500);assert(moving() && home && robot.current[0]==0 && tracks==0);
     step(4000);assert(!home && trackReady && tracks && robot.current[0]==12 && robot.current[7]==6);
+    Serial.rx.push_back('!');step(200);assert(!moving() && !programBlocked && !localPermit);
+    feed("START PLAYBACK");step(300);assert(moving()); // Fresh explicit play needs no permit.
     mockPins[ESTOP_PIN]=HIGH;step(1);
     assert(!moving() && !localPermit && !robot.armed && why==7 && mockPins[BUZZER_PIN]==HIGH);
     mockPins[ESTOP_PIN]=LOW;step(60);
@@ -71,6 +71,13 @@ int main(){
     mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
     feed("START PLAYBACK");step(300);assert(moving());
     step(700,false);assert(!moving() && !robot.armed && why==2);
-    feed("HB");step(200,false);assert(!moving());
-    std::cout<<"PASS: real gateway sketch UART -> CAN -> slave, HOME, first pose, TRACK, watchdog latch\n";
+    feed("HB");step(200,false);assert(!moving() && programBlocked);
+    feed("START PLAYBACK");step(100);assert(!moving());
+    mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
+    assert(!programBlocked);
+    feed("START RECORD_FOLLOW");step(300);assert(moving());
+    feed("FAULT");step(100);assert(!moving() && programBlocked && why==8);
+    Serial.rx.push_back('!');step(100);
+    feed("START PLAYBACK");step(100);assert(!moving() && programBlocked);
+    std::cout<<"PASS: real gateway sketch UART -> CAN -> slave, no-permit programs, HOME/TRACK, E-stop/watchdog/FAULT latch\n";
 }

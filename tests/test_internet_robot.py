@@ -60,11 +60,16 @@ class Board:
         if data.startswith(b"!"):
             self.ep+=1;self.op=None;self.ready=False
             if self.gateway and self.button_flags is not None:
-                self.button_flags &= 1  # STOP revokes permission but cannot close the physical contact.
+                self.button_flags &= 5  # Keep program readiness and the physical E-stop contact.
         else:
             parts=r.can_payload(data).decode().split()
             if int(parts[2])!=self.ep:return len(data)
-            if parts[4]=="START":self.op=parts[5];self.seq=0
+            if parts[4]=="START":
+                self.op=parts[5];self.seq=0
+                if self.gateway and self.button_flags is not None and self.button_flags & 4:
+                    self.button_flags |= 2
+            if parts[4]=="FAULT" and self.gateway and self.button_flags is not None:
+                self.button_flags &= 1; self.op=None; self.ep+=1
             if parts[4] in ("MOVE","TRACK"):
                 self.q=list(map(int,parts[5:13]));self.ready=parts[4]=="TRACK"
             if parts[4]=="GRIP_SCALE":self.scale=float(parts[5])
@@ -190,8 +195,8 @@ class InternetTests(unittest.TestCase):
         self.assertFalse(any(b"START " in w for w in self.gateway.writes))
         self.app.discard_recording(True)
         self.until(lambda:not self.m.op and self.m.src["state"]=="LOCKED")
-        self.grant()
-        self.assertTrue(self.app.play_trajectory(doc))
+        self.until(lambda:self.app.data.get("programReady") and self.app.data["state"]=="LOCKED")
+        self.assertTrue(self.app.play_trajectory(doc), self.app.start_block_reason("PLAYBACK"))
         self.until(lambda:any(b" TRACK " in w for w in self.gateway.writes))
         self.until(lambda:not self.gateway.op and not self.app.lease)
 
@@ -205,6 +210,47 @@ class InternetTests(unittest.TestCase):
         self.until(lambda:not self.app.lease and not self.gateway.op)
         self.assertNotEqual(self.s.sid,sid)
         self.assertFalse(self.app.start("MANUAL"))
+
+    def test_programs_without_app_or_nano_permit_and_repeat(self):
+        self.esp.button_flags=0; self.gateway.button_flags=4
+        self.until(lambda:self.app.data.get("programReady") and self.app.data.get("buttons",{}).get("slaveButtonsFresh"))
+        self.assertFalse(self.app.data["permitted"])
+        self.assertFalse(self.app.start("MANUAL"))
+        self.assertTrue(self.app.start_recording(True))
+        self.until(lambda:self.app.trajectory_snapshot()[1]>=5)
+        self.assertTrue(self.app.finish_recording())
+        doc=r.trajectory_validate(self.app.recording_document("Không cần cho phép"))
+        self.app.discard_recording(True)
+        for _ in range(2):
+            self.until(lambda:self.app.data["state"]=="LOCKED" and self.app.data.get("programReady") and not self.app.stop_requested)
+            self.assertTrue(self.app.play_trajectory(doc), self.app.start_block_reason("PLAYBACK"))
+            self.until(lambda:self.m.remote_started)
+            self.until(lambda:not self.app.lease and not self.gateway.op)
+        self.assertEqual(self.gateway.button_flags,4)
+        self.assertFalse(self.s.permit)
+        self.assertFalse(self.app.start("MANUAL"))
+
+    def test_program_link_loss_and_estop_require_fresh_rearm(self):
+        self.esp.button_flags=0; self.gateway.button_flags=4
+        self.until(lambda:self.app.data.get("programReady") and self.app.data.get("buttons",{}).get("slaveButtonsFresh"))
+        self.assertTrue(self.app.start_recording(True))
+        self.until(lambda:self.app.trajectory_snapshot()[1]>=5)
+        packet=self.m.packet; self.m.packet=Mock(return_value=0)
+        self.until(lambda:not self.gateway.op and self.s.program_blocked)
+        self.m.packet=packet
+        self.until(lambda:not self.app.lease and not self.app.data.get("programReady"))
+        self.assertFalse(self.app.start_recording(True))
+        self.gateway.button_flags=6  # A new physical PERMIT press clears Nano's fault latch.
+        self.until(lambda:self.app.data.get("programReady") and self.app.data.get("permitted"))
+        self.assertFalse(self.gateway.op)
+        self.assertTrue(self.app.start_recording(True))
+        self.until(lambda:self.gateway.op=="RECORD_FOLLOW" and self.m.remote_started)
+        self.gateway.button_flags=1
+        self.until(lambda:not self.app.lease and not self.gateway.op)
+        self.gateway.button_flags=0
+        self.until(lambda:self.app.data["buttons"]["slaveEstop"]==0)
+        self.assertFalse(self.app.start_recording(True))
+        self.assertFalse(self.app.data.get("programReady"))
 
     def test_auto_stops_when_gateway_status_disappears(self):
         self.grant()

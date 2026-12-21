@@ -39,7 +39,9 @@ py -3.10 -m venv .venv
 2. Với hai laptop, chọn **Internet – Master** và COM của ESP32 trên máy Master. Trên máy Slave, chọn **Internet – Slave** và COM của Nano. Nhập IPv4 Tailscale của hai máy và cùng cổng điều khiển, mặc định **UDP 15060**. Video dùng **UDP 15061**. [Cấu hình hai laptop](docs/internet.md)
 3. Khi hai app thấy nhau và Slave sẵn sàng, nhấn **CHO PHÉP** trên Nano rồi **START** ở Master. Giữ tay Master ở tư thế chuẩn khi lấy mốc. Chờ Slave về và giữ HOME trước khi vận hành. [Thao tác START, STOP và lấy mốc](docs/operation.md)
 
-Watchdog 500 ms khóa khi mất điều khiển. Sau dừng khẩn hoặc hết hạn, cần cấp quyền lại trước khi START. Mô hình 3D hiển thị góc lệnh PWM của Slave.
+Với chương trình đã lưu, chọn tên rồi bấm **▶ Chạy chương trình** trong tab quỹ đạo; không bấm START điều khiển tay. App mới trên cả hai laptop và [firmware Nano mới](firmware/gateway_nano/gateway_nano.ino) cho phép ghi chạy theo/phát chương trình mà không cần bấm CHO PHÉP ở app hoặc Nano mỗi lượt. Slave về HOME, giữ 3 giây rồi tới điểm đầu trước khi phát. [Hướng dẫn ghi và chạy](docs/trajectories.md)
+
+Watchdog 500 ms khóa khi mất điều khiển. Sau dừng khẩn, lỗi hoặc hết hạn, cần cấp quyền lại tại Slave. Chương trình không tự chạy khi kết nối lại. Mô hình 3D hiển thị góc lệnh PWM của Slave.
 
 Biên góc lệnh của vai J1/J2 và khuỷu J3 là **−70° đến +70°** so với HOME, với J2 = J1. Để dùng hết biên này, cập nhật app và firmware trên các board tham gia chế độ đang dùng. [Bảng giới hạn từng khớp](docs/setup.md#73-thứ-tự-servo)
 

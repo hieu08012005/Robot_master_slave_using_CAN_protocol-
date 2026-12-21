@@ -1,5 +1,14 @@
 # Kết quả kiểm chứng
 
+## 21/12/2026 — chạy chương trình từ Master
+
+- Tab chương trình có nút **▶ Chạy chương trình**, hướng dẫn chọn → chạy, trạng thái HOME/điểm đầu và lý do chặn. Chọn tên không tự phát lệnh. Ghi giữ yên và lưu file trên PC giữ nguyên.
+- Internet phân biệt quyền điều khiển tay và quyền START chương trình. Nano báo bit chương trình qua G1; START RECORD_FOLLOW/PLAYBACK mới có thể chạy không bấm app/Nano PERMIT. Fault chốt ở cả app Slave và Nano qua `FAULT`; E-stop, watchdog, thay peer, lỗi CAN/PWM không tự mở lại bằng heartbeat. Kết thúc ghi/phát bình thường cho phép lượt mới khi người dùng chủ động bấm chạy.
+- 56 kiểm thử Python đạt, gồm UDP loopback hai endpoint: ghi chạy theo không cấp quyền → phát hai lượt; mất mạng/E-stop khóa; PERMIT mới mới rearm; điều khiển tay vẫn cần quyền. Watchdog đo 500 ms.
+- `firmware/tests/run_tests.py` và `run_pc_uart_tests.py` đạt. Harness liên kết sketch Nano thật và state machine Uno kiểm tra không cần nút cho chương trình, HOME/TRACK, STOP bình thường và chốt E-stop/watchdog/FAULT.
+- Arduino CLI Nano Classic ATmega328P compile đạt: **15396 byte flash / 928 byte RAM tĩnh**. Chưa nạp hoặc đo trên robot thật. Cần dùng app mới cả hai laptop và nạp Nano mới; bản firmware cũ vẫn yêu cầu nút.
+- `scripts/build.ps1` bản cuối đạt toàn bộ: source và frozen CAN GUI ghi → lưu → chọn → bấm nút chạy → xóa; WebGL + MOVE UART loopback; màn hình UDP cũ; hai local mode; kiểm tra cổng UDP bị chiếm. `dist/Robot6DOF.exe` SHA256 **855772AC6C9605DDF9AD6C5469BD8ECD2110FD55A7F5B7B59FB8C109A0AE2426**. Source ZIP Nano và HEX trong dist đã đối chiếu với firmware đã compile, không đưa artifact vào Git.
+
 ## 08/12/2026 — chẩn đoán dừng khẩn Nano
 
 - Ảnh máy Slave báo `Nano emergency stop` dù UART, peer, CAN và camera đang có dữ liệu. Code hiện tại đọc A4 của Nano bằng `INPUT_PULLUP`, báo khẩn khi tiếp điểm NC hở. App nhận bit trạng thái đó qua `@G1`.

@@ -119,6 +119,25 @@ class TrajectorySessionTests(unittest.TestCase):
         self.assertFalse(s.start_recording(False, 10))
         self.assertFalse(s.play_trajectory(r.trajectory_validate(program()), 10))
 
+    def test_program_permission_preserves_estop_and_manual_modes(self):
+        buttons = dict(masterStartCount=0, masterStopCount=0, masterStop=0,
+                       masterEstop=0, slaveEstop=0, slavePermit=0, slaveButtonsFresh=1)
+        for mode in ("RECORD_FOLLOW", "PLAYBACK"):
+            for changes, allowed in (({}, True), ({"programReady": False}, False),
+                                     ({"buttons": dict(buttons, slaveEstop=1)}, False),
+                                     ({"buttons": dict(buttons, slaveButtonsFresh=0)}, False)):
+                s = self.session()
+                d = state(t=200, trajectoryVersion=1, slaveTrack=1, permitted=False,
+                          programReady=True, slavePanelRequired=1, buttons=buttons)
+                d.update(changes); s.update(d, 10.1)
+                self.assertEqual(s.start(mode, 10.2), allowed)
+        s = self.session()
+        s.update(state(t=200, trajectoryVersion=1, slaveTrack=1, permitted=False,
+                       programReady=True, slavePanelRequired=1, buttons=buttons), 10.1)
+        self.assertFalse(s.start("MANUAL", 10.2))
+        self.assertFalse(s.start("ENCODER", 10.2))
+        self.assertEqual(s.commands(10.2)[1], [])
+
     def test_stop_cancels_asynchronous_program_load(self):
         s = self.session()
         gui = SimpleNamespace(closing=False, session=s, library_play_generation=s.generation,

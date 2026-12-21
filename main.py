@@ -2277,6 +2277,7 @@ class CanSession:
         self.start_sent = None
         self.waiting = False
         self.stop_requested = False
+        self.stop_rearm = False
         self.pose = (0,) * 7
         self.seq = 0
         self.generation = 0
@@ -2306,6 +2307,7 @@ class CanSession:
             self.seen = 0
             self.cancel()
             self.stop_requested = False
+            self.stop_rearm = False
 
     def cancel(self):
         with self.lock:
@@ -2328,10 +2330,11 @@ class CanSession:
             self.physical_start_at = None
             self.generation += 1
 
-    def stop(self):
+    def stop(self, rearm=True):
         with self.lock:
             self.cancel()
             self.stop_requested = self.online
+            self.stop_rearm = rearm
 
     def update(self, d, now=None):
         now = time.monotonic() if now is None else now
@@ -2363,28 +2366,36 @@ class CanSession:
                     self.cancel()
             return True
 
-    def start(self, mode, now=None):
+    def start_block_reason(self, mode, now=None):
         now = time.monotonic() if now is None else now
         with self.lock:
             d = self.data
             if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease or self.stop_requested:
-                return False
+                return "Cần kết nối mới, dừng phiên hiện tại và chờ xác nhận dừng."
             if self.zero_confirmation or d.get("masterZero") == 1:
-                return False
+                return "Chờ Master lấy mốc xong."
+            program = mode in ("RECORD_FOLLOW", "PLAYBACK") and d.get("programReady", False)
             buttons = d.get("buttons")
             if buttons and (buttons["masterStop"] or buttons["masterEstop"] or
                     (mode != "RECORD_HOLD" and d.get("slavePanelRequired", True) and (not buttons["slaveButtonsFresh"] or
-                    buttons["slaveEstop"] or not buttons["slavePermit"]))):
-                return False
+                    buttons["slaveEstop"] or (not program and not buttons["slavePermit"])))):
+                return "Kiểm tra E-stop; sau lỗi cần bấm CHO PHÉP tại Slave. Nano cũ cần cập nhật firmware."
             offline_hold = mode == "RECORD_HOLD" and d.get("netSource") and not d["armed"]
             if d["state"] != "LOCKED" or (not offline_hold and
-                    (not d.get("permitted", True) or not d["can"] or d["err"] or not d["slave"] or not d["pwm"] or d["armed"])):
-                return False
+                    ((not program and not d.get("permitted", True)) or not d["can"] or d["err"] or not d["slave"] or not d["pwm"] or d["armed"])):
+                return "Cần Slave đã dừng, CAN/PWM tốt và quyền chạy hợp lệ; sau lỗi hãy cấp quyền lại tại Slave."
             if mode == "ENCODER" and (d["zero"] != 50 or any(d["valid"])):
-                return False
+                return "Cần lấy mốc Master 50/50 và cả 7 encoder OK."
             if mode in RECORD_MODES and (d.get("trajectoryVersion") != 1 or d["zero"] != 50 or any(d["valid"])):
-                return False
+                return "Cần firmware ghi quỹ đạo, mốc Master 50/50 và cả 7 encoder OK."
             if mode == "PLAYBACK" and (d.get("trajectoryVersion") != 1 or not d.get("slaveTrack")):
+                return "Cần cập nhật firmware Master/Slave hỗ trợ phát quỹ đạo."
+            return ""
+
+    def start(self, mode, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            if self.start_block_reason(mode, now):
                 return False
             pending_scale = self.pending_scale
             self.cancel()
@@ -2509,7 +2520,7 @@ class CanSession:
             if self.record_state != "RECORDING" or len(self.record_samples) < 2:
                 return False
             self.record_state = "DONE"
-            self.stop()
+            self.stop(rearm=False)
             self.trajectory_message = "Recording complete. Name it and click Save."
             return True
 
@@ -2567,6 +2578,7 @@ class CanSession:
                 return self.generation, [b"!\n"]
             if self.lease and (now-self.seen > WATCHDOG or (self.waiting and now-self.requested_at > 1.0)):
                 self.cancel()
+                self.stop_rearm = True
                 return self.generation, [b"!\n"]
             if self.record_state == "RECORDING" and now-self.record_seen > 0.2:
                 self.stop(); self.trajectory_message = "Recording stopped after 200 ms without a sample"
@@ -2611,7 +2623,7 @@ class CanSession:
                 if self.play_started is not None and elapsed >= self.playback["duration_ms"]:
                     actual = tuple(self.data["angles"][i] for i in (0, 1, 3, 4, 5, 6, 7))
                     if self.data["anglesFresh"] and actual == self.playback["samples"][-1][1]:
-                        self.stop(); self.trajectory_message = "Playback complete"
+                        self.stop(rearm=False); self.trajectory_message = "Playback complete"
                         self.stop_requested = False
                         return self.generation, [b"!\n"]
                     if elapsed > self.playback["duration_ms"]+5000:
@@ -2781,7 +2793,7 @@ def gateway_status(values):
     can_pose([q[i] for i in (0, 1, 3, 4, 5, 6, 7)])
     if len(values) == 27:
         net_uint(values[25], 1)
-        net_uint(values[26], 3)
+        net_uint(values[26], 7)
     return values
 
 
@@ -2801,6 +2813,7 @@ class InternetRobotThread(IoThread):
         self.sid = None if self.master else uuid.uuid4().hex
         self.partner = None
         self.permit = False
+        self.program_blocked = False
         self.seq = self.uart_seq = 0
         self.net_seq = self.src_seq = self.record_base = None
         self.challenges = {}
@@ -2835,6 +2848,8 @@ class InternetRobotThread(IoThread):
         self.rtt = None
         self.video_state=SharedState("Master" if self.master else "Slave")
         self.stop_sid=None
+        self.stop_fault=True
+        self.remote_program_ready=False
         self.last_stop=self.last_start=-10.
 
     def stop(self):
@@ -2860,17 +2875,22 @@ class InternetRobotThread(IoThread):
         self.uart_seq = (self.uart_seq+1) & 0xffffffff
         self.write(can_frame(f"C {boot} {epoch} {self.uart_seq} {command}"))
 
-    def lock_robot(self, reason, notify=True, stop_source=True):
+    def lock_robot(self, reason, notify=True, stop_source=True, rearm=True):
         # Rotate the local grant even for STOP while still waiting for START.
         if self.master:
+            self.remote_program_ready=False
             if notify and self.sid and self.op != "RECORD_HOLD":
-                self.packet("STOP")
+                self.packet("STOP", fault=rearm)
                 self.stop_sid=self.sid
+                self.stop_fault=rearm
             if self.src and stop_source:
                 self.write(b"!\n")
         else:
             if self.g:
+                if rearm:
+                    self.board("FAULT")
                 self.write(b"!\n")
+            self.program_blocked |= rearm
             self.permit_request.clear()
             self.permit = False
             self.sid = uuid.uuid4().hex
@@ -2925,8 +2945,8 @@ class InternetRobotThread(IoThread):
             if self.g and values[:2] == self.g[:2] and not newer32(values[2], self.g[2]):
                 return
             changed = self.g and (values[:2] != self.g[:2] or values[6] != self.g[6])
-            old_permit = self.g and len(self.g) == 27 and self.g[25:] == [1, 2]
-            new_permit = len(values) == 27 and values[25:] == [1, 2]
+            old_permit = self.g and len(self.g) == 27 and self.g[25] and self.g[26] & 3 == 2
+            new_permit = len(values) == 27 and values[25] and values[26] & 3 == 2
             panel = values[25:] if len(values) == 27 else None
             old_panel = self.g[25:] if self.g and len(self.g) == 27 else None
             self.g, self.g_at = values, now
@@ -2938,7 +2958,8 @@ class InternetRobotThread(IoThread):
                 else:
                     self.message.emit("Nano panel • Button status unavailable")
             if (self.op or self.permit) and (changed or values[8] or not values[9] or not values[10] or
-                    (len(values) == 27 and not new_permit)):
+                    (panel and (not panel[0] or panel[1] & 1 or
+                     (not new_permit and (self.permit or self.was_running))))):
                 reason = ("Nano emergency stop • A4 open" if panel and panel[0] and panel[1] & 1 else
                           f"Gateway/CAN state changed • token={values[6]} reason={values[15]}")
                 self.lock_robot(reason)
@@ -2998,6 +3019,7 @@ class InternetRobotThread(IoThread):
             self.peer_at=now
             self.rtt=now-self.hello_times[ping]
             self.permit=m.get("allow") is True and self.stop_sid is None
+            self.remote_program_ready=m.get("program") is True and self.stop_sid is None
             self.remote_cause=str(m.get("why",""))[:100]
             self.peer_video_id=m.get("video") if net_id(m.get("video")) else None
             self.drop_count=net_uint(m.get("drops",0))
@@ -3010,13 +3032,15 @@ class InternetRobotThread(IoThread):
         if self.master or self.sid!=m["sid"]:
             return
         if kind=="STOP":
-            self.lock_robot("Master STOP")
+            self.lock_robot("Master STOP", rearm=m.get("fault") is not False)
             return
         if not newer32(seq,self.net_seq) or now-self.challenges.get(net_uint(m.get("echo")),-10)>=WATCHDOG:
             return
         if kind=="START":
             mode=m.get("mode")
-            if self.op or not self.permit or mode not in NET_MODES or mode=="RECORD_HOLD" or not self.gateway_ready(now):
+            program = mode in ("RECORD_FOLLOW", "PLAYBACK") and self.program_ready(now)
+            if (self.op or mode not in NET_MODES or mode=="RECORD_HOLD" or
+                    (not self.permit and not program) or not self.gateway_ready(now, require_permit=not program)):
                 return
             if mode=="PLAYBACK" and not self.g[13]:
                 return
@@ -3050,10 +3074,16 @@ class InternetRobotThread(IoThread):
             return
         self.net_seq=seq
 
-    def gateway_ready(self, now):
+    def gateway_ready(self, now, require_permit=True):
         g=self.g
         return (g and now-self.g_at<0.3 and g[3]==0 and g[7] and not g[8] and g[9] and g[10]
-                and not g[11] and (len(g)==25 or g[25:]==[1,2]))
+                and not g[11] and (len(g)==25 or (g[25] and not g[26] & 1 and
+                (not require_permit or g[26] & 2))))
+
+    def program_ready(self, now):
+        g = self.g
+        return bool(not self.program_blocked and self.gateway_ready(now, require_permit=False)
+                    and (len(g)==25 or g[26] & 4) and self.partner and now-self.peer_at<WATCHDOG)
 
     def slave_tick(self, now):
         if self.permit_request.is_set():
@@ -3062,6 +3092,7 @@ class InternetRobotThread(IoThread):
                 self.sid=uuid.uuid4().hex
                 self.challenges.clear()
                 self.permit=True
+                self.program_blocked=False
                 self.message.emit("Đã cấp quyền cho Master")
         if (self.permit or self.op) and (now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG):
             self.lock_robot("Mất peer hoặc UART cầu")
@@ -3075,6 +3106,7 @@ class InternetRobotThread(IoThread):
         if self.partner and now-self.last_status>=0.1:
             self.last_status=now
             seq=self.packet("STATUS", g=self.g if now-self.g_at<0.3 else None, allow=self.permit,
+                            program=self.program_ready(now),
                             op=self.op, ping=self.last_ping, why=self.last_reason, diag=self.diagnostic,
                             drops=self.drop_count, video=self.nonce)
             self.challenges={k:v for k,v in self.challenges.items() if now-v<WATCHDOG}
@@ -3086,7 +3118,7 @@ class InternetRobotThread(IoThread):
             self.hello_times={k:v for k,v in self.hello_times.items() if now-v<WATCHDOG}
             self.hello_times[self.packet("HELLO")]=now
         if self.stop_sid and now-self.last_stop>=.1:
-            self.packet("STOP");self.last_stop=now
+            self.packet("STOP",fault=self.stop_fault);self.last_stop=now
         encoder_op=self.op in ("ENCODER", *RECORD_MODES)
         if self.op and self.op!="RECORD_HOLD" and (now-self.peer_at>=WATCHDOG or not self.g):
             self.lock_robot("Mất phản hồi Slave")
@@ -3101,7 +3133,7 @@ class InternetRobotThread(IoThread):
                 if generation!=self.session.generation:
                     break
             if frame.startswith(b"!"):
-                self.lock_robot("STOP")
+                self.lock_robot("STOP", rearm=self.session.stop_rearm)
                 break
             words=can_payload(frame).decode().split()[4:]
             if words[0]=="GRIP_SCALE" and self.src:
@@ -3170,6 +3202,9 @@ class InternetRobotThread(IoThread):
                zero=0,valid=[1]*7,raw=[0]*7,angles=[0]*8,target=list(self.target[:2]+self.target[1:]),
                slaveTrack=0,playbackReady=0,trajectoryVersion=1,recording=0,recordDrops=0,
                permitted=bool(self.permit and source and source["state"]=="LOCKED"),
+               programReady=bool(self.remote_program_ready and self.stop_sid is None and source
+                                 and source["state"]=="LOCKED" and now-self.peer_at<WATCHDOG)
+                            if self.master else self.program_ready(now),
                netSource=bool(source and source["state"]=="LOCKED"))
         if source:
             for key in ("zero","valid","raw","gripperScale","encoderZero","encoderGains","encoderDirections",
@@ -3187,7 +3222,7 @@ class InternetRobotThread(IoThread):
                 d["buttonSource"] = (source["boot"], source["epoch"])
             fresh, flags = g[25:] if g and len(g) == 27 else (0, 0)
             d["buttons"].update(slaveButtonsFresh=fresh, slaveEstop=int(bool(fresh and flags & 1)),
-                                slavePermit=int(fresh and flags == 2))
+                                slavePermit=int(fresh and flags & 3 == 2))
         if self.op=="RECORD_HOLD":
             d.update(state="RECORDING",recording=1)
         elif self.op and not self.remote_started and self.master:
@@ -3214,7 +3249,7 @@ class InternetRobotThread(IoThread):
                 app_stop = self.session.take_stop_request()
                 if self.halt_request.is_set() or app_stop:
                     self.halt_request.clear()
-                    self.lock_robot("STOP requested on this app")
+                    self.lock_robot("STOP requested on this app", rearm=self.session.stop_rearm if app_stop else False)
                 elif (self.op or self.permit) and now-previous>=WATCHDOG:
                     self.lock_robot("Control loop stalled for 500 ms")
                 previous=now
@@ -3635,32 +3670,34 @@ class CanWindow(QMainWindow):
         page = QWidget(); layout = QVBoxLayout(page); tabs.addTab(page, "Trajectories")
         self.trajectory_tabs = tabs
         self.program_name = QLineEdit(); self.program_name.setMaxLength(80)
-        self.program_name.setPlaceholderText("Program name")
+        self.program_name.setPlaceholderText("Nhập tên chương trình cần ghi")
         layout.addWidget(self.program_name)
-        self.record_follow = QCheckBox("Move slave during recording")
+        self.record_follow = QCheckBox("Slave chạy theo trong lúc ghi")
         layout.addWidget(self.record_follow)
-        note = QLabel("Record master commands every 20 ms, including the gripper. Maximum duration is 10 minutes.")
+        note = QLabel("1. Nhập tên → Ghi chương trình → thao tác Master → Kết thúc ghi → Lưu.\nGhi cả kẹp mỗi 20 ms, tối đa 10 phút. Bỏ chọn chạy theo để ghi khi Slave giữ yên.")
         note.setWordWrap(True); layout.addWidget(note)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.record_button = QPushButton("Record"); self.record_button.clicked.connect(self.start_recording)
-        self.finish_record_button = QPushButton("Finish recording"); self.finish_record_button.clicked.connect(self.finish_recording)
+        self.record_button = QPushButton("Ghi chương trình"); self.record_button.clicked.connect(self.start_recording)
+        self.finish_record_button = QPushButton("Kết thúc ghi"); self.finish_record_button.clicked.connect(self.finish_recording)
         row.addWidget(self.record_button); row.addWidget(self.finish_record_button)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.save_record_button = QPushButton("Save"); self.save_record_button.clicked.connect(self.save_recording)
-        self.discard_record_button = QPushButton("Discard recording"); self.discard_record_button.clicked.connect(self.discard_recording)
+        self.save_record_button = QPushButton("Lưu"); self.save_record_button.clicked.connect(self.save_recording)
+        self.discard_record_button = QPushButton("Bỏ bản ghi"); self.discard_record_button.clicked.connect(self.discard_recording)
         row.addWidget(self.save_record_button); row.addWidget(self.discard_record_button)
         self.trajectory_status = QLabel("No recording"); self.trajectory_status.setWordWrap(True)
         layout.addWidget(self.trajectory_status)
-        layout.addWidget(QLabel("Saved programs"))
+        layout.addWidget(QLabel("2. Chọn chương trình đã lưu rồi bấm Chạy chương trình bên dưới"))
         self.programs = QComboBox(); layout.addWidget(self.programs)
         self.program_info = QLabel(str(self.library_directory)); self.program_info.setWordWrap(True)
         layout.addWidget(self.program_info)
         row = QHBoxLayout(); layout.addLayout(row)
-        self.play_button = QPushButton("Play"); self.play_button.clicked.connect(self.play_program)
-        self.delete_program_button = QPushButton("Delete program"); self.delete_program_button.clicked.connect(self.delete_program)
-        self.refresh_program_button = QPushButton("Refresh"); self.refresh_program_button.clicked.connect(self.refresh_programs)
+        self.play_button = QPushButton("▶ Chạy chương trình"); self.play_button.clicked.connect(self.play_program)
+        self.delete_program_button = QPushButton("Xóa chương trình"); self.delete_program_button.clicked.connect(self.delete_program)
+        self.refresh_program_button = QPushButton("Làm mới"); self.refresh_program_button.clicked.connect(self.refresh_programs)
         for button in (self.play_button, self.delete_program_button, self.refresh_program_button): row.addWidget(button)
-        note = QLabel("Playback homes the slave, moves to the first pose, and plays the program once.")
+        self.program_hint = QLabel(); self.program_hint.setWordWrap(True)
+        layout.addWidget(self.program_hint)
+        note = QLabel("Chạy chương trình: Slave về HOME, giữ 3 giây, tới điểm đầu rồi phát một lượt.\nKhông cần CHO PHÉP ở app/Nano khi sẵn sàng; sau E-stop hoặc lỗi cần cấp quyền lại tại Slave. Nano cần firmware mới.")
         note.setWordWrap(True); layout.addWidget(note); layout.addStretch()
 
     def library_request(self, operation, payload=None):
@@ -3710,18 +3747,18 @@ class CanWindow(QMainWindow):
             if started:
                 self.log("Playback requested: " + result["name"])
             elif not valid_request: self.log("Playback request canceled after a stop or connection change")
-            else: self.log("Playback needs a locked slave, compatible firmware, and no unsaved recording")
+            else: self.log(self.session.start_block_reason("PLAYBACK") or "Hãy lưu hoặc bỏ bản ghi tạm trước khi chạy.")
 
     def start_recording(self):
         self.debounce.stop()
         if not self.program_name.text().strip():
-            self.program_name.setFocus(); self.log("Enter a program name before recording"); return
+            self.program_name.setFocus(); self.log("Nhập tên chương trình trước khi ghi."); return
         if self.session.start_recording(self.record_follow.isChecked()):
             self.log("Recording requested. " + ("Slave follows after homing." if self.record_follow.isChecked() else "Slave holds position."))
-        else: self.log("Recording needs a zeroed master, locked robot, and compatible firmware")
+        else: self.log(self.session.start_block_reason("RECORD_FOLLOW" if self.record_follow.isChecked() else "RECORD_HOLD") or "Hãy lưu hoặc bỏ bản ghi tạm và chờ xác nhận gain kẹp.")
 
     def finish_recording(self):
-        if not self.session.finish_recording(): self.log("Wait for more samples before finishing")
+        if not self.session.finish_recording(): self.log("Cần ít nhất hai mẫu trước khi kết thúc ghi.")
 
     def discard_recording(self):
         self.session.discard_recording()
@@ -3850,7 +3887,7 @@ class CanWindow(QMainWindow):
 
     def stop_robot(self):
         self.debounce.stop(); self.requested_scale = None
-        self.session.stop(); self.log("Stop requested • waiting for lock confirmation")
+        self.session.stop(rearm=False); self.log("Stop requested • waiting for lock confirmation")
 
     def apply_gripper_scale(self):
         value = self.gripper_scale.value()
@@ -3962,7 +3999,8 @@ class CanWindow(QMainWindow):
                      "Master STOP" if buttons["masterStop"] else "Master ready")
             remote = ("Waiting for Nano panel" if not buttons["slaveButtonsFresh"] else
                       "Nano E-stop active • A4 contact open" if buttons["slaveEstop"] else
-                      "Slave permission granted" if buttons["slavePermit"] else "Press PERMIT on Nano")
+                      "Slave permission granted" if buttons["slavePermit"] else
+                      "Sẵn sàng chạy chương trình, không cần CHO PHÉP" if d.get("programReady") else "Press PERMIT on Nano")
             self.button_status.setText(remote if slave_role else
                                        f"Physical controls • {local} • {remote}" if d.get("slavePanelRequired", True) else
                                        f"Physical controls • {local}")
@@ -3977,15 +4015,34 @@ class CanWindow(QMainWindow):
         self.scale_button.setEnabled(scale_supported and record_state not in ("WAITING", "RECORDING") and not playing)
         library_busy = self.library_worker is not None
         trajectory_ready = bool(fresh and d.get("trajectoryVersion") == 1 and not zero_busy)
-        self.record_button.setEnabled(bool(trajectory_ready and not lease and d["state"] == "LOCKED" and record_state != "DONE" and not library_busy and self.requested_scale is None))
+        record_reason = self.session.start_block_reason("RECORD_FOLLOW" if self.record_follow.isChecked() else "RECORD_HOLD")
+        play_reason = self.session.start_block_reason("PLAYBACK")
+        self.record_button.setEnabled(bool(trajectory_ready and not record_reason and record_state != "DONE" and not library_busy and self.requested_scale is None))
+        self.record_button.setToolTip(record_reason)
         self.finish_record_button.setEnabled(record_state == "RECORDING" and sample_count >= 2)
         self.save_record_button.setEnabled(record_state == "DONE" and not library_busy)
         self.discard_record_button.setEnabled(record_state in ("DONE", "INTERRUPTED") and not library_busy)
         self.record_follow.setEnabled(not lease)
-        self.play_button.setEnabled(bool(trajectory_ready and d.get("slaveTrack") and not lease and self.programs.count() and record_state != "DONE" and not library_busy))
+        self.play_button.setEnabled(bool(trajectory_ready and not play_reason and self.programs.count() and record_state != "DONE" and not library_busy))
+        self.play_button.setToolTip(play_reason)
         self.delete_program_button.setEnabled(bool(self.programs.count() and not lease and not library_busy))
         self.refresh_program_button.setEnabled(not library_busy)
         self.trajectory_status.setText(f"{trajectory_message}\n{sample_count} samples • {record_duration/1000:.2f}s")
+        if playing:
+            hint = ("Đang về/giữ HOME (3 giây); hãy chờ, chương trình sẽ tự chạy tiếp." if d.get("home") else
+                    "Đang tới điểm đầu; chờ Slave xác nhận." if not d.get("playbackReady") else
+                    "Đang chạy chương trình. Bấm STOP để dừng.")
+        elif record_state == "DONE":
+            hint = "Bấm Lưu để giữ bản ghi, hoặc Bỏ bản ghi trước khi chạy chương trình."
+        elif library_busy:
+            hint = "Đang đọc/ghi danh sách chương trình…"
+        elif not self.programs.count():
+            hint = "Chưa có chương trình đã lưu. Ghi và Lưu trước."
+        elif play_reason:
+            hint = "Chưa chạy được: " + play_reason
+        else:
+            hint = "Đã chọn: " + self.programs.currentText() + "\nBấm ▶ Chạy chương trình để bắt đầu; chọn trong danh sách chưa làm robot chạy."
+        self.program_hint.setText(hint)
         if trajectory_message != self.last_trajectory_message:
             self.last_trajectory_message = trajectory_message
             self.log(trajectory_message)
@@ -4025,9 +4082,10 @@ class CanWindow(QMainWindow):
         if slave_role:
             self.record_button.setEnabled(False);self.play_button.setEnabled(False)
         elif self.net_role.currentData()=="master" and fresh:
-            self.play_button.setEnabled(self.play_button.isEnabled() and bool(d.get("permitted")))
+            self.play_button.setEnabled(self.play_button.isEnabled() and
+                                        bool(d.get("permitted") or d.get("programReady")))
             self.record_button.setEnabled(self.record_button.isEnabled() and bool(d.get("netSource")) and
-                                          (not self.record_follow.isChecked() or bool(d.get("permitted"))))
+                                          (not self.record_follow.isChecked() or bool(d.get("permitted") or d.get("programReady"))))
         self.mode.setEnabled(not lease and (not fresh or d["state"] == "LOCKED"))
         self.pose_box.setEnabled(bool(fresh and lease and not waiting and d["source"] == "MANUAL" and not d["home"]))
         if fresh:
@@ -4180,7 +4238,11 @@ def setup_can_smoke(window):
         elif phase == 5 and window.session.trajectory_snapshot()[1] >= 10:
             window.finish_recording(); window.save_recording(); phase = 6
         elif phase == 6 and window.library_worker is None and window.programs.count() == 1 and d["state"] == "LOCKED":
-            window.play_program(); phase = 7
+            window.refresh()
+            if not window.play_button.isEnabled() or "Bấm ▶" not in window.program_hint.text():
+                window.exit_code = 1; timer.stop(); window.close(); return
+            window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_program_ready_smoke.png"))
+            window.play_button.click(); phase = 7
         elif phase == 7 and "Playback complete" in window.session.trajectory_snapshot()[4] and d["state"] == "LOCKED":
             window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_trajectory_smoke.png"))
             window.library_request("delete", window.programs.currentData()); phase = 8
