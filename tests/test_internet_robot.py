@@ -24,6 +24,10 @@ class Board:
         self.zero_revision=0
         self.button_flags=None
         self.master_stop_count=0
+        self.encoder_pose=[5,-4,3,-2,1,0,9]
+        self.encoder_valid=[0]*7
+        self.home_started=None
+        self.reason=0
 
     @property
     def in_waiting(self):
@@ -32,22 +36,26 @@ class Board:
             self.last=now
             self.count+=20
             if self.gateway:
-                values=[11,self.ep,self.count,2 if self.op else 0,0,int(self.ready),22,1,0,1,1,
-                        int(bool(self.op)),0,1,1,0,r.NET_MODES.index(self.op or "MANUAL")]+self.q
+                if self.op=="HOME" and now-self.home_started>.2:
+                    self.op=None;self.ep+=1;self.q=[0]*8;self.reason=1
+                    if self.button_flags is not None:self.button_flags &= 13
+                values=[11,self.ep,self.count,2 if self.op else 0,int(self.op=="HOME"),int(self.ready),22,1,0,1,1,
+                        int(bool(self.op)),0,1,1,self.reason,r.NET_MODES.index(self.op or "MANUAL")]+self.q
                 if self.button_flags is not None:
                     values.extend((1,self.button_flags))
                 self.buf.extend(r.can_frame("G1 "+" ".join(map(str,values))))
             else:
                 d=state(t=self.count,epoch=self.ep,encoderSourceV1=1,gripperScale=self.scale,
                         masterZero=2 if self.zero_revision else 0,masterZeroRevision=self.zero_revision,
-                        state="RECORDING" if self.op else "LOCKED",source="SOURCE" if self.op else "ENCODER")
+                        state="RECORDING" if self.op else "LOCKED",source="SOURCE" if self.op else "ENCODER",
+                        valid=list(self.encoder_valid))
                 if self.button_flags is not None:
                     d["buttons"]=dict(masterStartCount=0,masterStopCount=self.master_stop_count,
                                       masterStop=0,masterEstop=self.button_flags,slaveEstop=0,
                                       slavePermit=0,slaveButtonsFresh=0)
                 self.buf.extend(r.can_frame(json.dumps(d)))
                 if self.op:
-                    self.buf.extend(r.can_frame(f"R 123 {self.ep} {self.seq} {self.count} 5 -4 3 -2 1 0 9"))
+                    self.buf.extend(r.can_frame(f"R 123 {self.ep} {self.seq} {self.count} " + " ".join(map(str,self.encoder_pose))))
                     self.seq+=1
         return len(self.buf)
 
@@ -60,16 +68,18 @@ class Board:
         if data.startswith(b"!"):
             self.ep+=1;self.op=None;self.ready=False
             if self.gateway and self.button_flags is not None:
-                self.button_flags &= 5  # Keep program readiness and the physical E-stop contact.
+                self.button_flags &= 13  # Keep program readiness and the physical E-stop contact.
         else:
             parts=r.can_payload(data).decode().split()
             if int(parts[2])!=self.ep:return len(data)
             if parts[4]=="START":
-                self.op=parts[5];self.seq=0
+                self.op=parts[6] if parts[5]=="RESUME" else parts[5];self.seq=0
+                self.reason=0
+                if self.op=="HOME":self.home_started=time.monotonic()
                 if self.gateway and self.button_flags is not None and self.button_flags & 4:
                     self.button_flags |= 2
             if parts[4]=="FAULT" and self.gateway and self.button_flags is not None:
-                self.button_flags &= 1; self.op=None; self.ep+=1
+                self.button_flags &= 9; self.op=None; self.ep+=1
             if parts[4] in ("MOVE","TRACK"):
                 self.q=list(map(int,parts[5:13]));self.ready=parts[4]=="TRACK"
             if parts[4]=="GRIP_SCALE":self.scale=float(parts[5])
@@ -260,6 +270,71 @@ class InternetTests(unittest.TestCase):
         self.gateway.online=False
         self.until(lambda:not self.gateway.op and not self.app.lease)
         self.assertFalse(self.s.permit)
+
+    def test_encoder_resume_rebases_changed_master_without_home(self):
+        self.esp.button_flags=0;self.gateway.button_flags=14
+        self.until(lambda:self.app.data.get("resumeV1") and self.app.data.get("permitted"))
+        self.assertTrue(self.app.start("ENCODER"))
+        self.until(lambda:self.gateway.q==[5,-4,-4,3,-2,1,0,9])
+        packet=self.m.packet;self.m.packet=Mock(return_value=0)
+        self.until(lambda:not self.gateway.op and self.s.program_blocked)
+        self.m.packet=packet
+        self.until(lambda:self.app.recovery_snapshot() is not None and not self.app.lease)
+        held=list(self.gateway.q)
+        self.esp.encoder_pose=[25,-4,3,-2,1,0,9]
+        self.assertFalse(self.app.resume_recovery())
+        before=len(self.gateway.writes)
+        time.sleep(.15)
+        self.assertFalse(any(b"START " in c for c in self.gateway.writes[before:]))
+        self.gateway.button_flags=14
+        self.s.permit_request.set()
+        self.until(lambda:self.app.data.get("permitted") and not self.app.recovery_block_reason())
+        self.assertTrue(self.app.resume_recovery())
+        self.until(lambda:self.m.remote_started and self.gateway.op=="ENCODER")
+        self.until(lambda:self.m.mapping_offset is not None)
+        self.assertEqual(self.gateway.q,held)
+        self.assertTrue(any(b"START RESUME ENCODER" in c for c in self.gateway.writes[before:]))
+        self.assertFalse(any(b"START HOME" in c for c in self.gateway.writes[before:]))
+        self.esp.encoder_pose[0]=30
+        self.until(lambda:self.gateway.q[0]==held[0]+5)
+        self.esp.encoder_valid[0]=3
+        self.until(lambda:self.app.recovery_snapshot() is not None and not self.gateway.op and
+                   self.m.op is None and self.m.stop_sid is None and self.m.src["state"]=="LOCKED" and
+                   self.app.data["state"]=="LOCKED")
+        self.gateway.button_flags=14
+        self.s.permit_request.set()
+        self.until(lambda:self.app.data.get("permitted") and not self.app.recovery_block_reason(home=True))
+        self.assertFalse(self.app.resume_recovery())
+        self.assertTrue(self.app.home_recovery())
+        self.until(lambda:any(b"START HOME" in c for c in self.gateway.writes[before:]))
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+        self.assertEqual(self.gateway.q,[0]*8)
+        self.assertIsNone(self.app.recovery_snapshot())
+
+    def test_playback_outage_resumes_without_starting_from_zero(self):
+        from tests.test_recovery import document
+        self.esp.button_flags=0;self.gateway.button_flags=12
+        self.until(lambda:self.app.data.get("resumeV1") and self.app.data.get("programReady"))
+        self.assertTrue(self.app.play_trajectory(document()))
+        self.until(lambda:self.app.play_checkpoint_ms>=200)
+        packet=self.m.packet;self.m.packet=Mock(return_value=0)
+        self.until(lambda:not self.gateway.op and self.s.program_blocked)
+        self.m.packet=packet
+        self.until(lambda:self.app.recovery_snapshot() is not None and not self.app.lease)
+        cursor=self.app.recovery_snapshot()["elapsed_ms"]
+        self.assertGreaterEqual(cursor,200)
+        time.sleep(.15)
+        self.assertEqual(self.app.recovery_snapshot()["elapsed_ms"],cursor)
+        before=len(self.gateway.writes)
+        self.gateway.button_flags=14
+        self.s.permit_request.set()
+        self.until(lambda:self.app.data.get("permitted") and not self.app.recovery_block_reason())
+        self.assertTrue(self.app.resume_recovery())
+        self.until(lambda:any(b"START RESUME PLAYBACK" in c for c in self.gateway.writes[before:]))
+        self.until(lambda:not self.gateway.op and not self.app.lease)
+        self.assertEqual(self.gateway.q[0],50)
+        self.assertIsNone(self.app.recovery_snapshot())
+        self.assertFalse(any(b"START HOME" in c or b"START PLAYBACK" in c for c in self.gateway.writes[before:]))
 
 
 class DatagramTests(unittest.TestCase):

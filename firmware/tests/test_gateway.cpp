@@ -62,6 +62,22 @@ int main(){
     feed("START PLAYBACK");step(1500);assert(moving() && home && robot.current[0]==0 && tracks==0);
     step(4000);assert(!home && trackReady && tracks && robot.current[0]==12 && robot.current[7]==6);
     Serial.rx.push_back('!');step(200);assert(!moving() && !programBlocked && !localPermit);
+    // Recovery starts at the held pose, with no HOME waypoint.
+    mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
+    feed("START RESUME PLAYBACK");step(300);
+    assert(moving() && !home && robot.current[0]==12 && robot.current[7]==6);
+    Serial.rx.push_back('!');step(200);
+    mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
+    feed("START RESUME ENCODER");step(300);
+    assert(moving() && !home && robot.current[0]==12 && robot.current[7]==6);
+    feed("MOVE 13 0 0 0 0 0 0 6 20");step(100);
+    assert(robot.current[0]>=12 && robot.current[0]<=13);
+    feed("FAULT");step(200);
+    feed("START RESUME PLAYBACK");step(100);assert(!moving());
+    mockPins[PERMIT_PIN]=HIGH;step(40);mockPins[PERMIT_PIN]=LOW;step(40);
+    feed("START HOME");step(6000);
+    assert(!moving() && !robot.armed && why==1);
+    for(unsigned i=0;i<8;i++)assert(robot.current[i]==0);
     feed("START PLAYBACK");step(300);assert(moving()); // Fresh explicit play needs no permit.
     mockPins[ESTOP_PIN]=HIGH;step(1);
     assert(!moving() && !localPermit && !robot.armed && why==7 && mockPins[BUZZER_PIN]==HIGH);

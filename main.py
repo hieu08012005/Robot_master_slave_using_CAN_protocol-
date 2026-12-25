@@ -449,6 +449,7 @@ class MoveSerialThread(IoThread):
         rx = bytearray()
         lines = []
         next_rx = time.monotonic() + 0.05
+        last_rx = 0.0
         try:
             uart = serial.serial_for_url(
                 self.port, baudrate=BAUDRATE, bytesize=serial.EIGHTBITS,
@@ -469,6 +470,7 @@ class MoveSerialThread(IoThread):
                     self.transmitted.emit(command)    # log only completed writes, not UI requests
                 data = uart.read(min(max(uart.in_waiting, 1), 4096))
                 if data:
+                    last_rx = time.monotonic()
                     rx.extend(data)
                     while b"\n" in rx:
                         line, _, tail = rx.partition(b"\n")
@@ -480,7 +482,7 @@ class MoveSerialThread(IoThread):
                 now = time.monotonic()
                 if now >= next_rx:
                     # Partial MCU replies without LF are still visible, in bounded chunks.
-                    if rx:
+                    if rx and now-last_rx >= 0.05:
                         lines.append(rx[:512].decode("utf-8", errors="replace"))
                         rx.clear()
                     if lines:
@@ -2092,7 +2094,7 @@ class MoveWindow(QMainWindow):
 # ---------------------- CAN master UART protocol / state --------------------
 CAN_LIMITS = ((-80, 97), (-70, 70), (-70, 70), (-73, 91), (-77, 78), (-74, 89), (-76, 87))
 DEFAULT_GRIPPER_GAIN = 10.0
-CAN_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
+CAN_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK", "HOME")
 RECORD_MODES = ("RECORD_HOLD", "RECORD_FOLLOW")
 TRAJECTORY_MAX_SAMPLES = 30000
 TRAJECTORY_MAX_MS = 600000
@@ -2172,7 +2174,7 @@ def can_decode(line):
         value = d["gripperScale"]
         if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
             raise ValueError("Sai scale encoder kẹp")
-    for key, maximum in (("trajectoryVersion", 1), ("slaveTrack", 1), ("recording", 1), ("playbackReady", 1), ("recordDrops", 0xffffffff)):
+    for key, maximum in (("trajectoryVersion", 1), ("slaveTrack", 1), ("recording", 1), ("playbackReady", 1), ("recordDrops", 0xffffffff), ("resumeV1", 1)):
         if key in d and (type(d[key]) is not int or not 0 <= d[key] <= maximum):
             raise ValueError("Sai trạng thái quỹ đạo")
     if "masterZero" in d or "masterZeroRevision" in d:
@@ -2320,9 +2322,16 @@ class CanSession:
         self.play_ticks = []
         self.play_started = None
         self.track_sent_at = 0.0
+        self.recovery = None
+        self.play_offset_ms = self.play_checkpoint_ms = 0
+        self.home_seen = False
+        self.track_history = deque(maxlen=64)
+        self.last_track_ms = 0
 
     def connect(self, online):
         with self.lock:
+            if not online:
+                self._capture_recovery_locked("UART đã ngắt")
             self.online = online
             self.data = None
             self.seen = 0
@@ -2349,10 +2358,96 @@ class CanSession:
             self.zero_confirmation = None
             self.zero_unconfirmed = False
             self.physical_start_at = None
+            self.track_history.clear()
             self.generation += 1
+
+    def _capture_recovery_locked(self, reason, now=None):
+        if self.recovery is not None or not self.lease or self.selected not in ("ENCODER", "PLAYBACK"):
+            return False
+        now = time.monotonic() if now is None else now
+        elapsed = self.play_checkpoint_ms if self.selected == "PLAYBACK" else 0
+        self.recovery = dict(mode=self.selected, document=self.playback, elapsed_ms=elapsed,
+                             reason=str(reason)[:160], created_at=now,
+                             identity=self.data.get("robotIdentity", self.data["boot"]) if self.data else None)
+        return True
+
+    def begin_recovery(self, reason, now=None):
+        with self.lock:
+            captured = self._capture_recovery_locked(reason, now)
+            if captured:
+                self.cancel()
+                self.stop_requested = False
+                self.stop_rearm = True
+                self.trajectory_message = "Paused safely: " + str(reason)[:120]
+            return captured
+
+    def recovery_snapshot(self):
+        with self.lock:
+            return None if self.recovery is None else dict(self.recovery)
+
+    def recovery_block_reason(self, home=False, now=None):
+        with self.lock:
+            if self.recovery is None:
+                return "Không có phiên đang tạm dừng."
+            mode = "HOME" if home else self.recovery["mode"]
+            reason = self.start_block_reason(mode, now, recovering=True)
+            if reason:
+                return reason
+            d = self.data
+            if not d.get("resumeV1"):
+                return "Cần cập nhật firmware hỗ trợ Chạy tiếp / HOME riêng."
+            if not home and (d.get("robotIdentity", d["boot"]) != self.recovery["identity"] or d["slaveReason"] == 1):
+                return "Controller/robot đã khởi động lại; chỉ cho phép dừng và về HOME."
+            if not d["anglesFresh"]:
+                return "Chờ góc lệnh Slave mới trước khi khôi phục."
+            if not home and any(d["valid"]):
+                return "Khắc phục lỗi encoder trước khi Chạy tiếp; có thể chọn Dừng và về HOME."
+            return ""
+
+    def resume_recovery(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            recovery = self.recovery
+            if not recovery or self.recovery_block_reason(now=now):
+                return False
+            mode = recovery["mode"]
+            document = recovery["document"]
+            elapsed = recovery["elapsed_ms"]
+            if not self.start(mode, now, resume=True, recovering=True):
+                return False
+            if mode == "PLAYBACK":
+                if not document:
+                    self.cancel(); return False
+                self.playback = document
+                self.play_ticks = [sample[0] for sample in document["samples"]]
+                self.play_offset_ms = self.play_checkpoint_ms = elapsed
+                self.play_started = None
+                self.track_sent_at = 0.0
+            self.recovery = None
+            self.trajectory_message = "Resuming from the paused position"
+            return True
+
+    def home_recovery(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            recovery = self.recovery
+            if not recovery or self.recovery_block_reason(home=True, now=now):
+                return False
+            if not self.start("HOME", now, recovering=True):
+                return False
+            self.recovery = None
+            self.playback = None
+            self.play_ticks = []
+            self.play_started = None
+            self.trajectory_message = "Stopping program and returning to HOME"
+            return True
 
     def stop(self, rearm=True):
         with self.lock:
+            if rearm:
+                self._capture_recovery_locked("Dừng do lỗi")
+            else:
+                self.recovery = None
             self.cancel()
             self.stop_requested = self.online
             self.stop_rearm = rearm
@@ -2362,6 +2457,9 @@ class CanSession:
         with self.lock:
             previous = self.data
             if previous and (d["boot"], d["epoch"]) != (previous["boot"], previous["epoch"]):
+                self._capture_recovery_locked(d["why"], now)
+                if self.selected == "HOME" and d["why"] == "HOME_COMPLETE":
+                    self.trajectory_message = "Đã về HOME; chương trình đã dừng."
                 self.cancel()
             elif previous and d["t"] == previous["t"]:
                 return False                  # repeated buffered telemetry is not fresh
@@ -2369,6 +2467,8 @@ class CanSession:
                 return False
             self.data = d
             self.seen = now
+            if self.selected == "HOME" and d.get("home"):
+                self.home_seen = True
             buttons = d.get("buttons")
             prior = previous.get("buttons") if previous else None
             if (buttons and prior and (d["boot"], d["epoch"], d.get("buttonSource")) ==
@@ -2384,18 +2484,34 @@ class CanSession:
                 if d["state"] != "LOCKED":
                     self.waiting = False
                 elif not self.waiting or (self.start_sent is not None and d["ack"] == self.start_sent and d["reply"] == "REJECTED"):
+                    self._capture_recovery_locked(d["why"], now)
                     self.cancel()
+            if self.playback is not None and self.play_started is not None and d["anglesFresh"] and d["state"] == "RUNNING":
+                if "confirmedCursor" in d:
+                    confirmed = d["confirmedCursor"]
+                else:
+                    confirmed = next((cursor for seq, cursor in reversed(self.track_history)
+                                      if seq == d["ack"] or newer32(d["ack"], seq)), None)
+                if confirmed is not None:
+                    self.play_checkpoint_ms = max(self.play_checkpoint_ms, min(self.playback["duration_ms"], confirmed))
+            if self.lease and self.selected in ("ENCODER", "PLAYBACK") and any(d["valid"]):
+                issues=", ".join(f"E{i+1}:{('OK','I2C_ERR','NO_MAG','MAG_WEAK','MAG_STRONG')[v]}" for i,v in enumerate(d["valid"]) if v)
+                self._capture_recovery_locked(issues, now)
+                self.stop(rearm=True)
+                self.trajectory_message = "Tạm dừng: encoder lỗi; cần khắc phục trước khi Chạy tiếp."
             return True
 
-    def start_block_reason(self, mode, now=None):
+    def start_block_reason(self, mode, now=None, recovering=False):
         now = time.monotonic() if now is None else now
         with self.lock:
             d = self.data
+            if self.recovery is not None and not recovering:
+                return "Phiên đang tạm dừng: chọn Chạy tiếp hoặc Dừng và về HOME."
             if mode not in CAN_MODES or not self.online or not d or now-self.seen > WATCHDOG or self.lease or self.stop_requested:
                 return "Cần kết nối mới, dừng phiên hiện tại và chờ xác nhận dừng."
             if self.zero_confirmation or d.get("masterZero") == 1:
                 return "Chờ Master lấy mốc xong."
-            program = mode in ("RECORD_FOLLOW", "PLAYBACK") and d.get("programReady", False)
+            program = mode in ("RECORD_FOLLOW", "PLAYBACK", "HOME") and d.get("programReady", False)
             buttons = d.get("buttons")
             if buttons and (buttons["masterStop"] or buttons["masterEstop"] or
                     (mode != "RECORD_HOLD" and d.get("slavePanelRequired", True) and (not buttons["slaveButtonsFresh"] or
@@ -2413,15 +2529,19 @@ class CanSession:
                 return "Cần cập nhật firmware Master/Slave hỗ trợ phát quỹ đạo."
             return ""
 
-    def start(self, mode, now=None):
+    def start(self, mode, now=None, resume=False, recovering=False):
         now = time.monotonic() if now is None else now
         with self.lock:
-            if self.start_block_reason(mode, now):
+            if self.start_block_reason(mode, now, recovering=recovering):
                 return False
             pending_scale = self.pending_scale
             self.cancel()
             self.pending_scale = pending_scale
-            self.pending_start = mode
+            if resume:
+                self.pending_start = "START RESUME " + mode
+            else:
+                self.pending_start = mode
+            self.home_seen = False
             self.selected = mode
             self.lease = self.waiting = True
             self.requested_at = now
@@ -2481,7 +2601,7 @@ class CanSession:
         if type(value) not in (int, float) or not math.isfinite(value) or not 0.1 <= value <= 10:
             return False
         with self.lock:
-            if self.record_state in ("WAITING", "RECORDING") or self.playback is not None:
+            if self.record_state in ("WAITING", "RECORDING") or self.playback is not None or self.recovery is not None:
                 return False
             if not self.online or not self.data or now-self.seen > WATCHDOG or "gripperScale" not in self.data:
                 return False
@@ -2567,6 +2687,7 @@ class CanSession:
             self.playback = document
             self.play_ticks = [sample[0] for sample in document["samples"]]
             self.play_started = None; self.track_sent_at = 0.0
+            self.play_offset_ms = self.play_checkpoint_ms = 0
             self.trajectory_message = "Homing and moving to the first pose"
             return True
 
@@ -2598,6 +2719,7 @@ class CanSession:
                 self.stop_requested = False
                 return self.generation, [b"!\n"]
             if self.lease and (now-self.seen > WATCHDOG or (self.waiting and now-self.requested_at > 1.0)):
+                self._capture_recovery_locked("Watchdog / START quá hạn", now)
                 self.cancel()
                 self.stop_rearm = True
                 return self.generation, [b"!\n"]
@@ -2628,19 +2750,26 @@ class CanSession:
             if not self.lease:
                 return self.generation, result
             if self.pending_start:
-                result.append(pack("START " + self.pending_start))
+                result.append(pack(self.pending_start if self.pending_start.startswith("START ") else "START " + self.pending_start))
                 self.start_sent = self.seq
                 self.pending_start = None
                 self.sent_at = now
                 return self.generation, result
+            if self.selected == "HOME" and self.home_seen and not self.waiting and not self.data.get("home"):
+                self.stop(rearm=False)
+                self.trajectory_message = "Đã về HOME; chương trình đã dừng."
+                self.stop_requested = False
+                return self.generation, [b"!\n"]
             if self.playback is not None and not self.waiting and now-self.track_sent_at >= 0.04:
                 self.track_sent_at = now
                 if self.data.get("playbackReady") and self.play_started is None:
                     self.play_started = now
                     self.trajectory_message = "Playing " + self.playback["name"]
-                elapsed = 0 if self.play_started is None else int((now-self.play_started)*1000)
-                pose = trajectory_pose(self.playback["samples"], self.play_ticks, elapsed+40 if self.play_started is not None else 0)
+                elapsed = self.play_offset_ms + (0 if self.play_started is None else int((now-self.play_started)*1000))
+                pose = trajectory_pose(self.playback["samples"], self.play_ticks, elapsed+40 if self.play_started is not None else elapsed)
                 result.append(pack(format_motion_command("TRACK", pose, 40)))
+                self.last_track_ms = min(self.playback["duration_ms"], elapsed+40 if self.play_started is not None else elapsed)
+                self.track_history.append((self.seq, self.last_track_ms))
                 if self.play_started is not None and elapsed >= self.playback["duration_ms"]:
                     actual = tuple(self.data["angles"][i] for i in (0, 1, 3, 4, 5, 6, 7))
                     if self.data["anglesFresh"] and actual == self.playback["samples"][-1][1]:
@@ -2754,7 +2883,7 @@ class CanSerialThread(IoThread):
             self.connection.emit(False)
 
 
-NET_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK")
+NET_MODES = ("ENCODER", "MANUAL", "AUTO", "RECORD_HOLD", "RECORD_FOLLOW", "PLAYBACK", "HOME")
 NET_PORT = 15060
 
 
@@ -2805,7 +2934,7 @@ def gateway_status(values):
     """Validate the same compact G1 snapshot on both USB and UDP."""
     if not isinstance(values, list) or len(values) not in (25, 27):
         raise ValueError("Sai số trường G1")
-    limits = (0xffffffff,)*3 + (2, 1, 1, 65535, 1, 255, 1, 1, 1, 255, 1, 1, 255, 5)
+    limits = (0xffffffff,)*3 + (2, 1, 1, 65535, 1, 255, 1, 1, 1, 255, 1, 1, 255, 6)
     for v, upper in zip(values, limits):
         net_uint(v, upper)
     q = values[17:25]
@@ -2814,7 +2943,7 @@ def gateway_status(values):
     can_pose([q[i] for i in (0, 1, 3, 4, 5, 6, 7)])
     if len(values) == 27:
         net_uint(values[25], 1)
-        net_uint(values[26], 7)
+        net_uint(values[26], 15)
     return values
 
 
@@ -2861,6 +2990,12 @@ class InternetRobotThread(IoThread):
         self.drop_count = 0
         self.pose_counter=0
         self.received_counter=self.received_sample=None
+        self.resuming=False
+        self.mapping_offset=None
+        self.resume_anchor=None
+        self.pose_cursors=deque(maxlen=64)
+        self.confirmed_cursor=None
+        self.current_cursor=0
         self.last_diag = None
         self.bad_frames = 0
         self.last_error = 0.
@@ -2899,6 +3034,7 @@ class InternetRobotThread(IoThread):
     def lock_robot(self, reason, notify=True, stop_source=True, rearm=True):
         # Rotate the local grant even for STOP while still waiting for START.
         if self.master:
+            self.session.begin_recovery(reason)
             self.remote_program_ready=False
             if notify and self.sid and self.op != "RECORD_HOLD":
                 self.packet("STOP", fault=rearm)
@@ -2928,6 +3064,8 @@ class InternetRobotThread(IoThread):
         self.pending_board_pose = None
         self.last_reason = reason
         self.session.cancel()
+        if reason == "HOME_COMPLETE":
+            self.session.trajectory_message = "Đã về HOME; phiên điều khiển đã dừng."
         self.message.emit("Dừng phiên • " + reason)
 
     def serial_line(self, line, now):
@@ -2971,6 +3109,9 @@ class InternetRobotThread(IoThread):
             panel = values[25:] if len(values) == 27 else None
             old_panel = self.g[25:] if self.g and len(self.g) == 27 else None
             self.g, self.g_at = values, now
+            if self.op == "HOME" and self.was_running and values[3] == 0 and values[15] == 1:
+                self.lock_robot("HOME_COMPLETE", rearm=False)
+                return
             if panel and panel != old_panel:
                 if panel[0]:
                     contact = "open (HIGH)" if panel[1] & 1 else "closed (LOW)"
@@ -3045,6 +3186,9 @@ class InternetRobotThread(IoThread):
             self.peer_video_id=m.get("video") if net_id(m.get("video")) else None
             self.drop_count=net_uint(m.get("drops",0))
             self.g,self.g_at=g,now
+            ack_pose=m.get("ackPose")
+            if type(ack_pose) is int:
+                self.confirmed_cursor=next((cursor for counter,cursor in reversed(self.pose_cursors) if counter==ack_pose), self.confirmed_cursor)
             if m.get("diag") and m["diag"]!=self.last_diag:
                 self.last_diag=str(m["diag"])[:150]; self.message.emit(self.last_diag)
             if self.start_sent and self.op and m.get("op")==self.op and g and g[3]:
@@ -3059,13 +3203,17 @@ class InternetRobotThread(IoThread):
             return
         if kind=="START":
             mode=m.get("mode")
-            program = mode in ("RECORD_FOLLOW", "PLAYBACK") and self.program_ready(now)
+            resume=m.get("resume") is True
+            program = not resume and mode in ("RECORD_FOLLOW", "PLAYBACK", "HOME") and self.program_ready(now)
             if (self.op or mode not in NET_MODES or mode=="RECORD_HOLD" or
                     (not self.permit and not program) or not self.gateway_ready(now, require_permit=not program)):
                 return
+            if resume and (mode not in ("ENCODER","PLAYBACK") or len(self.g)!=27 or not self.g[26]&8 or
+                           not self.g[14] or self.g[12]==1):
+                return
             if mode=="PLAYBACK" and not self.g[13]:
                 return
-            self.board("START "+mode)
+            self.board("START "+("RESUME " if resume else "")+mode)
             self.op=mode
             self.received_counter=self.received_sample=None
             self.drop_count=0
@@ -3118,7 +3266,7 @@ class InternetRobotThread(IoThread):
         if (self.permit or self.op) and (now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG):
             self.lock_robot("Mất peer hoặc UART cầu")
         if self.op and (now-self.last_net_hb>=WATCHDOG or
-                        (self.op!="AUTO" and now-self.last_target>=WATCHDOG) or
+                        (self.op not in ("AUTO","HOME") and now-self.last_target>=WATCHDOG) or
                         (not self.was_running and now-self.pending_at>1)):
             self.lock_robot("Hết hạn điều khiển Internet")
         if self.op and self.pending_board_pose is not None:
@@ -3129,7 +3277,7 @@ class InternetRobotThread(IoThread):
             seq=self.packet("STATUS", g=self.g if now-self.g_at<0.3 else None, allow=self.permit,
                             program=self.program_ready(now),
                             op=self.op, ping=self.last_ping, why=self.last_reason, diag=self.diagnostic,
-                            drops=self.drop_count, video=self.nonce)
+                            drops=self.drop_count, video=self.nonce, ackPose=self.received_counter)
             self.challenges={k:v for k,v in self.challenges.items() if now-v<WATCHDOG}
             self.challenges[seq]=now
 
@@ -3167,7 +3315,11 @@ class InternetRobotThread(IoThread):
                 if not self.src or now-self.src_at>=WATCHDOG or buttons.get("masterStop") or buttons.get("masterEstop"):
                     self.session.cancel()
                     continue
-                self.op=words[1]
+                self.resuming=words[1]=="RESUME"
+                self.op=words[2] if self.resuming else words[1]
+                self.mapping_offset=None
+                self.pose_cursors.clear();self.confirmed_cursor=None
+                self.resume_anchor=tuple(self.g[i] for i in (17,18,20,21,22,23,24)) if self.resuming and self.g else None
                 self.pending_at=now
                 self.sample_at=-10
                 self.last_reason="NONE"
@@ -3176,6 +3328,7 @@ class InternetRobotThread(IoThread):
             elif words[0] in ("MOVE","TRACK"):
                 self.target=can_pose([int(words[i]) for i in (1,2,4,5,6,7,8)])
                 self.file_target_received=True
+                self.current_cursor=self.session.last_track_ms
         if not self.op:
             return
         if now-self.last_hb>=.1:
@@ -3193,18 +3346,22 @@ class InternetRobotThread(IoThread):
         if self.op in ("ENCODER","RECORD_FOLLOW"):
             if self.sample is None:
                 return
-            self.target=self.sample
+            if self.resuming and self.mapping_offset is None:
+                self.mapping_offset=tuple(a-b for a,b in zip(self.resume_anchor,self.sample))
+            self.target=(tuple(max(lo,min(hi,q+offset)) for q,offset,(lo,hi) in zip(self.sample,self.mapping_offset,CAN_LIMITS))
+                         if self.mapping_offset is not None else self.sample)
         if not self.remote_started and now-self.last_start>=.15:
-            self.packet("START",echo=self.echo,mode=self.op)
+            self.packet("START",echo=self.echo,mode=self.op,resume=self.resuming)
             self.last_start=now
             self.start_sent=True
         if self.op=="PLAYBACK" and not self.file_target_received:
             return
-        if self.op!="AUTO" and now-self.last_pose>=(.04 if self.op=="PLAYBACK" else .05):
+        if self.op not in ("AUTO","HOME") and now-self.last_pose>=(.04 if self.op=="PLAYBACK" else .05):
             if self.op in ("ENCODER","RECORD_FOLLOW") and self.last_sample_sent==self.src_seq:
                 return
             self.last_sample_sent=self.src_seq
             self.pose_counter=(self.pose_counter+1)&0xffffffff
+            if self.op=="PLAYBACK":self.pose_cursors.append((self.pose_counter,self.current_cursor))
             self.packet("POSE",echo=self.echo,mode=self.op,q=self.target,n=self.pose_counter,
                         sample=self.src_seq if self.op in ("ENCODER","RECORD_FOLLOW") else None)
             self.last_pose=now
@@ -3227,6 +3384,10 @@ class InternetRobotThread(IoThread):
                                  and source["state"]=="LOCKED" and now-self.peer_at<WATCHDOG)
                             if self.master else self.program_ready(now),
                netSource=bool(source and source["state"]=="LOCKED"))
+        d["resumeV1"]=int(bool(g and len(g)==27 and g[26]&8))
+        d["robotIdentity"]=g[0] if g else None
+        d["motionStamp"]=g[2] if g else None
+        d["confirmedCursor"]=self.confirmed_cursor
         if source:
             for key in ("zero","valid","raw","gripperScale","encoderZero","encoderGains","encoderDirections",
                         "masterZero","masterZeroRevision"):
@@ -3278,7 +3439,7 @@ class InternetRobotThread(IoThread):
                     if now-self.peer_at>=WATCHDOG or now-self.g_at>=WATCHDOG:
                         self.lock_robot("Mất peer hoặc UART cầu")
                     elif self.op and (now-self.last_net_hb>=WATCHDOG or
-                                      (self.op!="AUTO" and now-self.last_target>=WATCHDOG)):
+                                      (self.op not in ("AUTO","HOME") and now-self.last_target>=WATCHDOG)):
                         self.lock_robot("Hết hạn lệnh trước gói mới")
                 if self.uart.in_waiting>4096:
                     raise IOError("UART tồn dữ liệu quá hạn")
@@ -3404,6 +3565,9 @@ class CanDemoUart:
         self.record_seq = 0
         self.record_last = 0.0
         self.first_play_target = False
+        self.valid = [0]*7
+        self.home_finish = None
+        self.stop_reason = "BOOT"
 
     @property
     def in_waiting(self):
@@ -3411,6 +3575,9 @@ class CanDemoUart:
 
     def read(self, size):
         current = time.monotonic()
+        if self.home_finish is not None and current>=self.home_finish:
+            self.home_finish=None;self.angles=[0]*8;self.running=False
+            self.epoch+=1;self.stop_reason="HOME_COMPLETE"
         if self.recording and current-self.record_last >= .02:
             self.record_last = current
             pose = (0, 0, 0, 0, 0, 0, self.record_seq % 10)
@@ -3425,13 +3592,13 @@ class CanDemoUart:
                     self.master_zero_state = 2
                     self.master_zero_at = None
             d = dict(v=1, kind="state", boot=1234, epoch=self.epoch, t=self.t, ack=self.ack,
-                     reply="OK", why="NONE" if self.running else "BOOT", source=self.source,
+                     reply="OK", why="NONE" if self.running else self.stop_reason, source=self.source,
                      state="RUNNING" if self.running else "RECORDING" if self.recording else "LOCKED", can=1, err=0, slave=1, pwm=1,
-                     armed=int(self.running), slaveReason=0, zero=zero, home=0, anglesFresh=1,
+                     armed=int(self.running), slaveReason=0, zero=zero, home=int(self.home_finish is not None), anglesFresh=1, resumeV1=1,
                      masterZero=self.master_zero_state, masterZeroRevision=self.master_zero_revision,
                      buttons=dict(masterStartCount=self.master_start_count, masterStopCount=0, masterStop=0,
                                   masterEstop=0, slaveEstop=0, slavePermit=1, slaveButtonsFresh=1),
-                     valid=[0]*7, raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale,
+                     valid=list(self.valid), raw=[100]*7, target=self.angles, angles=self.angles, gripperScale=self.gripper_scale,
                      trajectoryVersion=1, slaveTrack=1, recording=int(self.recording), recordDrops=0,
                      playbackReady=int(self.source == "PLAYBACK" and self.first_play_target))
             self.buffer.extend(can_frame(json.dumps(d, separators=(",", ":"))))
@@ -3444,6 +3611,7 @@ class CanDemoUart:
         self.writes.append(frame)
         if frame.startswith(b"!"):
             self.running = False; self.epoch += 1
+            self.stop_reason="USER_STOP";self.home_finish=None
             self.recording = False
             if self.master_zero_at is not None:
                 self.master_zero_at = None
@@ -3452,7 +3620,9 @@ class CanDemoUart:
             text = frame[1:-4].decode().split()
             self.ack = int(text[3])
             if text[4] == "START":
-                self.source = text[5]; self.running = self.source != "RECORD_HOLD"
+                self.source = text[6] if text[5]=="RESUME" else text[5]
+                self.running = self.source != "RECORD_HOLD"
+                if self.source=="HOME":self.home_finish=time.monotonic()+.3
                 self.recording = self.source in RECORD_MODES
                 self.record_seq = 0; self.first_play_target = False
             elif text[4] == "MOVE":
@@ -3679,6 +3849,7 @@ class CanWindow(QMainWindow):
             for j, label in enumerate(labels): grid.addWidget(label, i+1, j)
         grid.setRowStretch(8, 1)
         self.build_trajectory_ui(tabs)
+        layout.insertWidget(layout.indexOf(split), self.recovery_box)
         tabs.addTab(telemetry, "Telemetry")
         self.log_view = QPlainTextEdit(); self.log_view.setReadOnly(True); self.log_view.setMaximumBlockCount(600)
         self.log_view.setMaximumHeight(128)
@@ -3691,7 +3862,9 @@ class CanWindow(QMainWindow):
         self.log_view.appendPlainText(time.strftime("%H:%M:%S") + "  " + text)
 
     def build_trajectory_ui(self, tabs):
-        page = QWidget(); layout = QVBoxLayout(page); tabs.addTab(page, "Trajectories")
+        page = QWidget(); layout = QVBoxLayout(page)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(page)
+        tabs.addTab(scroll, "Trajectories")
         self.trajectory_tabs = tabs
         self.program_name = QLineEdit(); self.program_name.setMaxLength(80)
         self.program_name.setPlaceholderText("Nhập tên chương trình cần ghi")
@@ -3723,6 +3896,22 @@ class CanWindow(QMainWindow):
         layout.addWidget(self.program_hint)
         note = QLabel("Chạy chương trình: Slave về HOME, giữ 3 giây, tới điểm đầu rồi phát một lượt.\nKhông cần CHO PHÉP ở app/Nano khi sẵn sàng; sau E-stop hoặc lỗi cần cấp quyền lại tại Slave. Nano cần firmware mới.")
         note.setWordWrap(True); layout.addWidget(note); layout.addStretch()
+        self.recovery_box = QGroupBox("Phiên đã tạm dừng an toàn")
+        recovery_layout = QVBoxLayout(self.recovery_box)
+        self.recovery_label = QLabel(); self.recovery_label.setWordWrap(True)
+        recovery_layout.addWidget(self.recovery_label)
+        self.recovery_confirm = QCheckBox("Đã khắc phục lỗi và kiểm tra robot / vùng chuyển động an toàn")
+        recovery_layout.addWidget(self.recovery_confirm)
+        self.recovery_revision = None
+        recovery_row = QHBoxLayout()
+        self.resume_button = QPushButton("▶ Chạy tiếp từ vị trí hiện tại")
+        self.resume_button.clicked.connect(self.resume_program)
+        self.home_recovery_button = QPushButton("Dừng chương trình + về HOME")
+        self.home_recovery_button.clicked.connect(self.home_after_recovery)
+        recovery_row.addWidget(self.resume_button); recovery_row.addWidget(self.home_recovery_button)
+        recovery_layout.addLayout(recovery_row)
+        self.recovery_box.setVisible(False)
+        layout.insertWidget(max(0, layout.count()-1), self.recovery_box)
 
     def library_request(self, operation, payload=None):
         if self.closing or self.library_worker:
@@ -3801,6 +3990,20 @@ class CanWindow(QMainWindow):
         identifier = self.programs.currentData()
         if identifier and QMessageBox.question(self, "Delete program", "Delete the selected program from this PC?") == QMessageBox.Yes:
             self.library_request("delete", identifier)
+
+    def resume_program(self):
+        if not self.recovery_confirm.isChecked(): return
+        if self.session.resume_recovery():
+            self.log("Đã chọn Chạy tiếp từ mốc đang dừng")
+        else:
+            self.log("Chưa thể chạy tiếp: " + self.session.recovery_block_reason())
+
+    def home_after_recovery(self):
+        if not self.recovery_confirm.isChecked(): return
+        if self.session.home_recovery():
+            self.log("Đã chọn dừng chương trình và về HOME")
+        else:
+            self.log("Chưa thể về HOME: " + self.session.recovery_block_reason(home=True))
 
     def scan_ports(self):
         if self.closing or self.serial_worker or self.scan_worker or self.smoke_test: return
@@ -4032,11 +4235,29 @@ class CanWindow(QMainWindow):
             self.button_status.setText("Physical controls • Waiting for data" if not fresh else "Physical controls unavailable in this firmware")
         self.master_zero_button.setVisible(not slave_role)
         self.master_zero_label.setVisible(not slave_role)
-        self.master_zero_button.setEnabled(zero_ready and not slave_role)
+        self.master_zero_button.setEnabled(zero_ready and not slave_role and self.session.recovery_snapshot() is None)
         self.master_zero_label.setText(zero_label)
         scale_supported = bool(fresh and "gripperScale" in d)
         record_state, sample_count, record_duration, playing, trajectory_message = self.session.trajectory_snapshot()
-        self.scale_button.setEnabled(scale_supported and record_state not in ("WAITING", "RECORDING") and not playing)
+        recovery = self.session.recovery_snapshot()
+        recovery_reason = self.session.recovery_block_reason() if recovery else ""
+        home_reason = self.session.recovery_block_reason(home=True) if recovery else ""
+        self.recovery_box.setVisible(bool(recovery))
+        if recovery:
+            if self.recovery_revision != recovery["created_at"]:
+                self.recovery_revision = recovery["created_at"]
+                self.recovery_confirm.setChecked(False)
+            checkpoint = (f"Playback giữ tại mốc đã xác nhận {recovery['elapsed_ms']/1000:.2f}s; không chạy bù thời gian mất mạng."
+                          if recovery["mode"]=="PLAYBACK" else
+                          "Ánh xạ tạm dừng; Chạy tiếp lấy tư thế Slave đang giữ làm mốc mới, không nhảy theo tay Master đã dịch chuyển.")
+            status = recovery_reason or "Sẵn sàng chạy tiếp khi bạn xác nhận vùng chuyển động an toàn."
+            if recovery_reason and not home_reason:status += " Có thể chọn Dừng chương trình + về HOME."
+            self.recovery_label.setText(f"{recovery['reason']}\n{checkpoint}\n{status}")
+            self.resume_button.setEnabled(not recovery_reason and self.recovery_confirm.isChecked())
+            self.home_recovery_button.setEnabled(not home_reason and self.recovery_confirm.isChecked())
+            self.resume_button.setToolTip(recovery_reason)
+            self.home_recovery_button.setToolTip(home_reason)
+        self.scale_button.setEnabled(scale_supported and record_state not in ("WAITING", "RECORDING") and not playing and not recovery)
         library_busy = self.library_worker is not None
         trajectory_ready = bool(fresh and d.get("trajectoryVersion") == 1 and not zero_busy)
         record_reason = self.session.start_block_reason("RECORD_FOLLOW" if self.record_follow.isChecked() else "RECORD_HOLD")
@@ -4100,7 +4321,7 @@ class CanWindow(QMainWindow):
             if d.get("slavePanelRequired", True):
                 ready = ready and not buttons["slaveEstop"] and buttons["slaveButtonsFresh"] and buttons["slavePermit"]
         if self.mode.currentData() == "ENCODER" and fresh: ready = ready and d["zero"] == 50 and not any(d["valid"])
-        self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not zero_busy and not slave_role)); self.stop_button.setEnabled(self.session.online)
+        self.start_button.setEnabled(bool(ready and d.get("permitted",True) and not zero_busy and not slave_role and not recovery)); self.stop_button.setEnabled(self.session.online)
         if self.session.take_physical_start(time.monotonic()) and self.start_button.isEnabled():
             self.start_robot()
         if slave_role:
@@ -4110,7 +4331,7 @@ class CanWindow(QMainWindow):
                                         bool(d.get("permitted") or d.get("programReady")))
             self.record_button.setEnabled(self.record_button.isEnabled() and bool(d.get("netSource")) and
                                           (not self.record_follow.isChecked() or bool(d.get("permitted") or d.get("programReady"))))
-        self.mode.setEnabled(not lease and (not fresh or d["state"] == "LOCKED"))
+        self.mode.setEnabled(not lease and not recovery and (not fresh or d["state"] == "LOCKED"))
         self.pose_box.setEnabled(bool(fresh and lease and not waiting and d["source"] == "MANUAL" and not d["home"]))
         if fresh:
             movement = "Homing" if d["home"] else d["state"].title()
@@ -4269,7 +4490,31 @@ def setup_can_smoke(window):
             window.play_button.click(); phase = 7
         elif phase == 7 and "Playback complete" in window.session.trajectory_snapshot()[4] and d["state"] == "LOCKED":
             window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_trajectory_smoke.png"))
-            window.library_request("delete", window.programs.currentData()); phase = 8
+            window.mode.setCurrentIndex(0);window.start_robot();phase=11
+        elif phase == 11 and d["state"]=="RUNNING":
+            window.demo.valid[0]=3;phase=12
+        elif phase == 12 and window.session.recovery_snapshot() and d["state"]=="LOCKED":
+            window.demo.valid[0]=0;phase=13
+        elif phase == 13 and not any(d["valid"]) and window.session.recovery_snapshot():
+            window.recovery_confirm.setChecked(True);window.refresh()
+            if not window.resume_button.isEnabled():return
+            window.grab().save(str(Path(os.environ.get("TEMP", "."))/"can_uart_recovery_smoke.png"))
+            window.resume_button.click();phase=14
+        elif phase == 14 and d["state"]=="RUNNING" and not window.session.recovery_snapshot():
+            if not any(b"START RESUME ENCODER" in c for c in window.demo.writes):
+                window.exit_code=1;timer.stop();window.close();return
+            window.demo.valid[0]=3;phase=15
+        elif phase == 15 and window.session.recovery_snapshot() and d["state"]=="LOCKED":
+            window.demo.valid[0]=0;phase=16
+        elif phase == 16 and not any(d["valid"]) and window.session.recovery_snapshot():
+            window.recovery_confirm.setChecked(True);window.refresh()
+            if not window.home_recovery_button.isEnabled():return
+            window.home_recovery_button.click();phase=17
+        elif phase == 17 and d["state"]=="LOCKED" and d["why"]=="HOME_COMPLETE":
+            if window.session.recovery_snapshot() or any(d["angles"]):
+                window.exit_code=1;timer.stop();window.close();return
+            window.stop_robot()
+            window.library_request("delete", window.programs.currentData());phase=8
         elif phase == 8 and window.library_worker is None and window.programs.count() == 0:
             stop_index = max(i for i, command in enumerate(window.demo.writes) if command.startswith(b"!"))
             ok = not any(b"START" in command or b"TRACK" in command for command in window.demo.writes[stop_index+1:])
@@ -4281,7 +4526,7 @@ def setup_can_smoke(window):
             window.net_role.setCurrentIndex(0)
             ok = ok and not window.net_panel.isVisible()
             window.exit_code = 0 if ok else 1
-            LOG.info("SMOKE_TEST CAN %s: WebGL/UART/STOP, record hold, atomic PC save/list/load, timed playback, delete, no replay", "PASS" if ok else "FAIL")
+            LOG.info("SMOKE_TEST CAN %s: WebGL/UART/STOP, record hold, save/list/load/play, encoder fault, explicit resume and HOME, delete, no replay", "PASS" if ok else "FAIL")
             timer.stop(); window.close()
     timer.timeout.connect(check); timer.start(); window.can_smoke_timer = timer
 

@@ -23,6 +23,9 @@ const int encoderDirections[7]=ENCODER_DIRECTIONS;
 const float encoderGains[7]=ENCODER_GAINS;
 pc_mode_t source=PC_ENCODER;
 pose_t manualPose;
+int16_t resumeOffset[8]={};
+const int16_t resumeLo[8]={-80,-70,-70,-70,-73,-77,-74,-76};
+const int16_t resumeHi[8]={97,70,70,70,91,78,89,87};
 bool canOK=false,sensorsOK=false,seqSeen=false,hasAngles=false,halfAngles=false;
 bool homing=false,homeTiming=false;
 bool recordHold=false,playbackReady=false,havePlaybackTarget=false,slaveTrack=false;
@@ -67,6 +70,7 @@ const char *sourceName(){
     case PC_PLAYBACK:return "PLAYBACK";
     case PC_MANUAL:return "MANUAL";
     case PC_AUTO:return "AUTO";
+    case PC_HOME:return "HOME";
     default:return "ENCODER";
     }
 }
@@ -133,7 +137,7 @@ void sendState(uint32_t now){
     s+=",\"encoderDirections\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderDirections[i];}s+=']';
     s+=",\"encoderGains\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoderGains[i];}s+=']';
     s+=",\"encoderZero\":[";for(unsigned i=0;i<7;i++){if(i)s+=',';s+=encoder.zero[i];}s+=']';
-    s+=",\"encoderSourceV1\":1,\"trajectoryVersion\":1,\"slaveTrack\":";s+=trackAvailable(now)?1:0;
+    s+=",\"resumeV1\":1,\"encoderSourceV1\":1,\"trajectoryVersion\":1,\"slaveTrack\":";s+=trackAvailable(now)?1:0;
     s+=",\"recording\":";s+=recording()?1:0;
     s+=",\"recordDrops\":";s+=recordDrops;
     s+=",\"playbackReady\":";s+=playbackReady?1:0;
@@ -165,7 +169,7 @@ void command(const pc_command_t &c,uint32_t now){
         }
         return;
     }
-    if(c.op==PC_START && !masterInputsOK(now))return;
+    if((c.op==PC_START || c.op==PC_RESUME) && !masterInputsOK(now))return;
     if(c.op==PC_ZERO_MASTER){
         if(active() || masterZeroState==ZERO_SAMPLING || !sensorsOK || !encoder.sampled ||
            now-encoder.last_sample>100U || !healthy() || linkState.slave_armed)return;
@@ -178,7 +182,7 @@ void command(const pc_command_t &c,uint32_t now){
         reply="OK";
         return;
     }
-    if(masterZeroState==ZERO_SAMPLING && c.op==PC_START)return;
+    if(masterZeroState==ZERO_SAMPLING && (c.op==PC_START || c.op==PC_RESUME))return;
     if(c.op==PC_HB){if(active()){pcAt=now;reply="OK";}return;}
     if(c.op==PC_GRIP_SCALE){
         // In SOURCE the PC knows whether samples are being recorded or followed live.
@@ -200,25 +204,35 @@ void command(const pc_command_t &c,uint32_t now){
         reply="OK";snprintf(firstCause,sizeof(firstCause),"NONE");
         Serial.println("[SOURCE] Encoder UART online");return;
     }
-    if(c.op!=PC_START || active() || !canOK || canError)return;
-    if(c.mode==PC_ENCODER || c.mode==PC_RECORD_HOLD || c.mode==PC_RECORD_FOLLOW){
+    if((c.op!=PC_START && c.op!=PC_RESUME) || active() || !canOK || canError)return;
+    const bool resume=c.op==PC_RESUME;
+    const pc_mode_t requested=c.mode;
+    if(requested==PC_ENCODER && resume && (!sensorsOK || !healthy() || now-encoder.last_sample>100U))return;
+    if(requested==PC_ENCODER || requested==PC_RECORD_HOLD || requested==PC_RECORD_FOLLOW){
         if(!sensorsOK || encoder.count!=ZERO_SAMPLES || !healthy() || now-encoder.last_sample>100U)return;
         if(encoder.mode==MASTER_FAULT && !master_rearm(&encoder,samples,now))return;
     }
-    if(c.mode==PC_RECORD_HOLD){
+    if(requested==PC_RECORD_HOLD){
         if(!linkState.has_status || linkState.slave_armed || !linkState.pwm_ok || linkState.slave_error || now-linkState.status_at>=300U)return;
         recordHold=true;source=c.mode;pcAt=startAt=now;recordSequence=recordDrops=0;
         reply="OK";snprintf(firstCause,sizeof(firstCause),"NONE");
         Serial.println("[RECORD] Bat dau ghi; slave giu yen");return;
     }
-    if(c.mode==PC_PLAYBACK && !trackAvailable(now))return;
+    if(requested==PC_PLAYBACK && !trackAvailable(now))return;
+    if(resume && (!hasAngles || now-anglesAt>=300U || linkState.slave_reason==1))return;
     if(!test_master_start(&linkState,now))return;
-    source=c.mode;linkState.external_pose=true;
+    source=requested;linkState.external_pose=true;
     memset(&manualPose,0,sizeof(manualPose));manualPose.delay_ms=40;
-    pcAt=poseAt=startAt=now;homing=true;homeTiming=false;reply="OK";
+    pcAt=poseAt=startAt=now;homing=!resume;homeTiming=false;reply="OK";
     recordSequence=recordDrops=0;playbackReady=false;havePlaybackTarget=false;
+    for(unsigned i=0;i<8;i++){
+        resumeOffset[i]=resume && requested==PC_ENCODER ? angles[i]-encoder.pose[i] : 0;
+        if(resume)manualPose.angle[i]=angles[i];
+    }
+    if(resume)linkState.target=manualPose;
     snprintf(firstCause,sizeof(firstCause),"NONE");
-    Serial.println("[START] HOME first; UART heartbeat required every 100ms; timeout 500ms");
+    if(resume)Serial.println("[RESUME] Hold current slave pose; no HOME; encoder rebased");
+    else Serial.println("[START] HOME first; UART heartbeat required every 100ms; timeout 500ms");
 }
 void sendRecordSample(uint32_t now){
     char body[128];
@@ -340,6 +354,7 @@ void loop(){
         if(!atHome)homeTiming=false;
         else if(!homeTiming){homeTiming=true;homeAt=now;}
         if(homeTiming && now-homeAt>=3000U){
+            if(source==PC_HOME){trip("HOME_COMPLETE",true);return;}
             homing=false;poseAt=now;linkState.step_at=now;
             buzzer.play(PanelBuzzer::RUN,now);
             Serial.println("[HOME] Slave commanded HOME held; running");
@@ -350,7 +365,13 @@ void loop(){
         linkState.external_pose=source!=PC_AUTO || homing;
         if(homing){memset(&linkState.target,0,sizeof(linkState.target));linkState.target.delay_ms=40;}
         else if(source==PC_MANUAL || source==PC_PLAYBACK)linkState.target=manualPose;
-        else if(source==PC_ENCODER || source==PC_RECORD_FOLLOW){for(unsigned i=0;i<8;i++)linkState.target.angle[i]=encoder.pose[i];linkState.target.delay_ms=STEP_DELAY_MS;}
+        else if(source==PC_ENCODER || source==PC_RECORD_FOLLOW){
+            for(unsigned i=0;i<8;i++){
+                int16_t q=encoder.pose[i]+resumeOffset[i];
+                linkState.target.angle[i]=q<resumeLo[i]?resumeLo[i]:q>resumeHi[i]?resumeHi[i]:q;
+            }
+            linkState.target.delay_ms=STEP_DELAY_MS;
+        }
         if(source==PC_PLAYBACK && !homing && havePlaybackTarget && !playbackReady){
             bool atFirst=hasAngles && now-anglesAt<300U;
             for(unsigned i=0;i<8;i++)if(angles[i]!=manualPose.angle[i])atFirst=false;

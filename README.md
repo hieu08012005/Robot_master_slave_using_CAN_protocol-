@@ -43,6 +43,8 @@ Với chương trình đã lưu, chọn tên rồi bấm **▶ Chạy chương t
 
 Watchdog 500 ms khóa khi mất điều khiển. Sau dừng khẩn, lỗi hoặc hết hạn, cần cấp quyền lại tại Slave. Chương trình không tự chạy khi kết nối lại. Mô hình 3D hiển thị góc lệnh PWM của Slave.
 
+Khi **Playback** hoặc **Follow master** bị lỗi/mất mạng, app giữ một mốc tạm dừng trong RAM và hiện hai lựa chọn trên màn hình chính: **Chạy tiếp từ vị trí hiện tại** hoặc **Dừng chương trình + về HOME**. Sau khi khắc phục lỗi, cấp quyền lại tại Slave và xác nhận vùng chuyển động an toàn, người vận hành mới bấm lựa chọn. Chạy tiếp không đi qua HOME; Playback dùng phần còn lại từ mốc đã xác nhận, còn ánh xạ lấy tư thế Slave đang giữ làm mốc mới để tránh nhảy theo tay Master đã dịch chuyển lúc mất mạng. Cần app mới trên cả hai laptop và Nano mới cho Internet; chế độ Local cần ESP32-S3 mới. [Chi tiết khôi phục và giới hạn](docs/trajectories.md#khôi-phục-sau-lỗimất-mạng)
+
 Biên góc lệnh của vai J1/J2 và khuỷu J3 là **−70° đến +70°** so với HOME, với J2 = J1. Để dùng hết biên này, cập nhật app và firmware trên các board tham gia chế độ đang dùng. [Bảng giới hạn từng khớp](docs/setup.md#73-thứ-tự-servo)
 
 J7 nhận góc đích trực tiếp ở vòng xử lý PWM kế tiếp. Gain encoder mặc định **×10** trên app và ESP32-S3. Log app báo khi lệnh J7 chạm biên hoặc trở lại trong khoảng, tối đa một dòng mỗi giây. [Vận hành và chẩn đoán](docs/operation.md)

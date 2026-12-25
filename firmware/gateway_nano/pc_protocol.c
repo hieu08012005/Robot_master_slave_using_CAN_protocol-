@@ -22,6 +22,8 @@ bool pc_parse(const char *line,pc_command_t *out){
     if(!number(&p,&out->boot)||!number(&p,&out->epoch)||!number(&p,&out->seq))return false;
     if(!strcmp(p,"HB")){out->op=PC_HB;return true;}
     if(!strcmp(p,"FAULT")){out->op=PC_FAULT;return true;}
+    if(!strcmp(p,"START RESUME ENCODER")){out->op=PC_RESUME;out->mode=PC_ENCODER;return true;}
+    if(!strcmp(p,"START RESUME PLAYBACK")){out->op=PC_RESUME;out->mode=PC_PLAYBACK;return true;}
     if(!strncmp(p,"START ",6)){
         out->op=PC_START;p+=6;
         if(!strcmp(p,"ENCODER"))out->mode=PC_ENCODER;
@@ -30,6 +32,7 @@ bool pc_parse(const char *line,pc_command_t *out){
         else if(!strcmp(p,"RECORD_HOLD"))out->mode=PC_RECORD_HOLD;
         else if(!strcmp(p,"RECORD_FOLLOW"))out->mode=PC_RECORD_FOLLOW;
         else if(!strcmp(p,"PLAYBACK"))out->mode=PC_PLAYBACK;
+        else if(!strcmp(p,"HOME"))out->mode=PC_HOME;
         else return false;
         return true;
     }

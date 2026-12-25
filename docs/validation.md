@@ -1,5 +1,14 @@
 # Kết quả kiểm chứng
 
+## Khôi phục có lựa chọn sau lỗi / mất mạng
+
+- 64 kiểm thử Python đạt. Các kiểm thử mới dùng hai endpoint UDP thật với board mô phỏng: mất mạng một chiều dừng và giữ checkpoint đã ACK; Playback tiếp tục phần còn lại không START từ đầu; ánh xạ sau đổi góc Master giữ tư thế Slave rồi đi theo độ thay đổi mới; MAG_WEAK chặn resume nhưng cho HOME sau rearm. Kết nối lại/heartbeat không tự phát lệnh. Firmware cũ và controller reboot bị chặn resume.
+- `run_pc_uart_tests.py` và `run_tests.py` đạt với sketch thật: RESUME PLAYBACK giữ pose 20°/10° không qua HOME; RESUME ENCODER sau Master đổi sang 30° vẫn giữ Slave 20°, Master thêm 5° thì Slave tới 25°; HOME riêng đi về 0, giữ 3 giây rồi khóa kể cả khi Master MAG_WEAK. Không thay giao thức CAN/Uno hoặc watchdog 500 ms.
+- GUI smoke đã mô phỏng MAG_WEAK → chọn Chạy tiếp → MAG_WEAK → chọn Dừng + HOME; hộp lựa chọn nằm trên màn hình chính, cần đánh dấu kiểm tra an toàn và đáp ứng điều kiện rearm. Trajectories có vùng cuộn để không cắt nội dung khi hộp mở. Logo được giữ nguyên.
+- Log RX của màn hình MOVE chỉ tách phản hồi chưa có LF khi luồng đã im 50 ms, tránh cắt dòng `OK` giữa hai lần đọc; không thay UART TX, debounce hoặc logic chuyển động MOVE.
+- Compile bản cuối đạt: Nano Classic **15642 byte flash / 958 byte RAM**; ESP32-S3 **298913 / 19704**. `scripts/build.ps1` đạt source/frozen CAN GUI recovery, network-control, MOVE WebGL/UART loopback, hai local mode và kiểm tra cổng UDP bị chiếm. EXE SHA256 **0162F02932976CFBEFE0A380F43F7022C6DF5F43A99FD478086618393FCFEB44**.
+- Không upload board hoặc vận hành servo thật. Telemetry là lệnh PWM, không phải đo tư thế cơ khí. Checkpoint chỉ giữ trong RAM; người vận hành phải kiểm tra robot/vật/vùng chuyển động trước lựa chọn phục hồi.
+
 ## 21/12/2026 — chạy chương trình từ Master
 
 - Tab chương trình có nút **▶ Chạy chương trình**, hướng dẫn chọn → chạy, trạng thái HOME/điểm đầu và lý do chặn. Chọn tên không tự phát lệnh. Ghi giữ yên và lưu file trên PC giữ nguyên.

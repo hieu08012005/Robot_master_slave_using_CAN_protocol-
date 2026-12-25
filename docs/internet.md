@@ -144,6 +144,10 @@ Giữ UART0 RX44/TX43, **115200/8N1**. Tận dụng framing ASCII `@payload*XX\n
 
 ### 5.4 App Slave ⇄ Nano A và Nano A ⇄ Uno B
 
+**Khôi phục có thao tác người dùng:** STATUS thêm `ackPose` là counter POSE mới nhất đã được chuyển sang UART; app Master giữ tối đa 64 cặp counter/con trỏ Playback để lưu mốc đã xác nhận, không dùng thời gian tiếp tục trôi khi mất mạng một chiều. START thêm `resume=true` chỉ cho ENCODER/PLAYBACK, vẫn kiểm tra sid/seq/challenge và quyền Slave mới. Khi đó Nano nhận `START RESUME ENCODER` hoặc `START RESUME PLAYBACK` trong frame UART hiện có. RESUME yêu cầu góc Slave mới, E-stop đóng và PERMIT; giữ góc hiện tại, bỏ pha HOME. START thường không đổi.
+
+Bit 3 (`8`) của `panelFlags` G1 báo Nano hỗ trợ RESUME và HOME riêng; app mới vẫn đọc Nano cũ nhưng không bật khôi phục khi thiếu bit này. `START HOME` dùng mode mạng/G1 bằng 6: HOME → giữ 3 giây → khóa, không theo encoder hoặc phát quỹ đạo sau đó. Lệnh HOME vẫn cần quyền/độ mới/CAN/PWM; lỗi encoder Master không ngăn HOME. Local ESP32-S3 báo `resumeV1=1` trong JSON UART và hỗ trợ cùng ba lệnh ASCII mới. Không đổi khung CAN, checksum hay watchdog 500 ms.
+
 UART cầu dùng **115200/8N1**, XOR và LF, tối đa 150 byte trước LF. App nhận diện cầu qua `@G1`. Lệnh có dạng `@C boot epoch seq START mode*XX`, cùng tiền tố cho `HB`, `MOVE ...`, `TRACK ... 40`. Byte `!` yêu cầu khóa ngay. `XX` là checksum XOR hai chữ số hex. App Slave tạo frame UART sau khi kiểm tra gói Internet.
 
 Bản chương trình 21/12/2026 thêm `@C boot epoch seq FAULT*XX`: khóa và chốt lỗi tại Nano, `reasonA=8`. `!` sau đó không xóa chốt. `START RECORD_FOLLOW` và `START PLAYBACK` được nhận khi Nano khỏe, E-stop đóng và chưa chốt lỗi, dù chưa nhấn PERMIT; các chế độ khác vẫn cần PERMIT. Sau lỗi/watchdog/E-stop, nhả rồi bấm PERMIT mới mở lại quyền. START luôn là thao tác chủ động; HB không cấp quyền.

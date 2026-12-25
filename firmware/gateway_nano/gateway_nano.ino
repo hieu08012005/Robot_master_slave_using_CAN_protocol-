@@ -73,15 +73,21 @@ void command(const pc_command_t &c,uint32_t now){
     if(c.boot!=bootId || c.epoch!=epoch || (seenSeq && !pc_newer(c.seq,seq)))return;
     seq=c.seq;seenSeq=true;
     if(c.op==PC_FAULT){halt(8);return;}
-    if(c.op==PC_START && !moving() && canOK && !errors && c.mode!=PC_RECORD_HOLD){
-        const bool program=c.mode==PC_RECORD_FOLLOW || c.mode==PC_PLAYBACK;
+    if((c.op==PC_START || c.op==PC_RESUME) && !moving() && canOK && !errors && c.mode!=PC_RECORD_HOLD){
+        const bool resume=c.op==PC_RESUME;
+        const bool program=!resume && (c.mode==PC_RECORD_FOLLOW || c.mode==PC_PLAYBACK || c.mode==PC_HOME);
         if((!localPermit && !(program && !programBlocked)) || localEstop || digitalRead(ESTOP_PIN)==HIGH)return;
+        if(resume && (!freshAngles(now) || link.slave_reason==1))return;
         if(c.mode==PC_PLAYBACK && !capable(now))return;
         if(!test_master_start(&link,now))return;
         localPermit=true;
-        mode=c.mode;why=0;home=true;homeHeld=firstGoal=trackReady=false;
+        mode=c.mode;why=0;home=!resume;homeHeld=firstGoal=trackReady=false;
         hbAt=goalAt=startAt=now;
         memset(&goal,0,sizeof(goal));goal.delay_ms=40;
+        if(resume){
+            for(uint8_t i=0;i<8;i++)goal.angle[i]=angles[i];
+            link.external_pose=true;link.target=goal;
+        }
     }else if(moving() && c.op==PC_HB)hbAt=now;
     else if(moving() && ((mode==PC_PLAYBACK && c.op==PC_TRACK) ||
               (mode!=PC_PLAYBACK && mode!=PC_AUTO && c.op==PC_MOVE))){
@@ -129,7 +135,7 @@ void receiveCAN(uint32_t now){
 }
 void control(uint32_t now){
     if(!moving())return;
-    if(now-hbAt>=500 || (!home && mode!=PC_AUTO && now-goalAt>=500)){halt(2);return;}
+    if(now-hbAt>=500 || (!home && mode!=PC_AUTO && mode!=PC_HOME && now-goalAt>=500)){halt(2);return;}
     if(errors || (mode==PC_PLAYBACK && !capable(now))){halt(5);return;}
     if(home && now-startAt>=15000){halt(3);return;}
     link.external_pose=home || mode!=PC_AUTO;
@@ -140,6 +146,7 @@ void control(uint32_t now){
         if(atHome && !homeHeld)homeAt=now;
         homeHeld=atHome;
         if(atHome && now-homeAt>=3000){
+            if(mode==PC_HOME){halt(1);return;}
             home=false;goalAt=now;link.step_at=now;
             buzzer.play(PanelBuzzer::RUN,now);
         }
@@ -162,7 +169,7 @@ void publish(uint32_t now){
             diagnosticPending=false;
         }else{
             statusAt=now;
-            const unsigned flags=(localEstop?BUTTON_ESTOP:0) | (localPermit?BUTTON_PERMIT:0) |
+            const unsigned flags=8U | (localEstop?BUTTON_ESTOP:0) | (localPermit?BUTTON_PERMIT:0) |
                                  (!programBlocked && !localEstop?4U:0U);
             length=snprintf_P(output,sizeof(output),PSTR("@G1 %lu %lu %lu %u %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %d %d %d %d %d %d %u %u"),
               (unsigned long)bootId,(unsigned long)epoch,(unsigned long)now,link.mode,home,trackReady,link.token,canOK,errors|link.slave_error,
@@ -195,7 +202,7 @@ void loop(){
     uint32_t now=millis();
     servicePanel(now);
     // Expire before processing a late command.
-    if(moving() && (now-hbAt>=500 || (!home && mode!=PC_AUTO && now-goalAt>=500)))halt(2);
+    if(moving() && (now-hbAt>=500 || (!home && mode!=PC_AUTO && mode!=PC_HOME && now-goalAt>=500)))halt(2);
     receivePC(now);
     if(canOK){errors=bus.errors();if(errors){if(moving() || localPermit)halt(5);bus.clearOverflow();}receiveCAN(now);}
     if(localPermit && now-link.status_at>=500U)halt(5);

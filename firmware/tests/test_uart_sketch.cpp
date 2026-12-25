@@ -210,6 +210,20 @@ int main(){
     playbackTarget.angle[0]=20;playbackTarget.angle[7]=10;run(300,true);
     assert(slave.current[0]==20 && slave.current[7]==10 && slave.streaming);
     Serial.feed("!\n");run(200,true);assert(!active() && !slave.armed && !slave.streaming);
+    Serial.feed(cmd("START RESUME PLAYBACK",epoch));run(300,true);
+    assert(active() && !homing && slave.current[0]==20 && slave.current[7]==10);
+    Serial.feed("!\n");run(200,true);
+    const int resumeDirections[]=ENCODER_DIRECTIONS;
+    encoder0Raw=(uint16_t)((100+resumeDirections[0]*341+4096)%4096);run(200,true);
+    Serial.feed(cmd("START RESUME ENCODER",epoch));run(300,true);
+    assert(active() && !homing && slave.current[0]==20 && slave.current[7]==10);
+    encoder0Raw=(uint16_t)((100+resumeDirections[0]*398+4096)%4096);run(800,true);
+    assert(active() && slave.current[0]==25); // Master moved +5; Slave continues +5 from the held pose.
+    injectSensorError=true;run(40,true);assert(!active());run(200,true);
+    Serial.feed(cmd("START HOME",epoch));run(7000,true);
+    assert(!active() && !strcmp(firstCause,"HOME_COMPLETE"));
+    for(unsigned i=0;i<8;i++)assert(slave.current[i]==0);
+    injectSensorError=false;encoder0Raw=100;run(200,true);
     Serial.feed(cmd("START ENCODER",epoch));run(4200,true);
     injectSensorError=true;run(40,true);assert(!active() && !strcmp(firstCause,"E3_MAG_WEAK"));
     injectSensorError=false;run(300,true);assert(!active());

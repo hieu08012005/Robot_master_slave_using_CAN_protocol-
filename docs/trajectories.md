@@ -37,6 +37,19 @@ Ghi file qua file tạm rồi đổi tên nguyên tử, tránh làm hỏng chư�
 
 Phát theo thời gian gốc 1×. `SPEED_SCALE` của Uno tiếp tục dùng cho chuyển động S-curve ở HOME, tới điểm đầu và các chế độ cũ; không thay đổi đồng hồ TRACK. Trong TRACK, Uno nội suy tuyến tính tới đích mới trong 40 ms, cập nhật lệnh mỗi 15 ms. CAN, UART, lịch Windows và khả năng bám của servo tạo sai lệch thời gian; chưa xác nhận quỹ đạo hoặc độ êm trên robot thật. Trước khi vận hành, thử một bản ghi ngắn, nhỏ quanh HOME và đối chiếu robot thực. Mô hình 3D hiển thị góc lệnh PWM, không phải encoder trên slave.
 
+## Khôi phục sau lỗi/mất mạng
+
+Áp dụng cho **Playback** và **Follow master/ánh xạ encoder**; không tự hoàn thiện bản ghi bị mất mẫu. Watchdog vẫn khóa trong 500 ms, bỏ mục tiêu chưa gửi và đổi phiên như trước. Sau lỗi/E-stop, heartbeat không mở khóa. App giữ mốc trong RAM của phiên app đang mở; kết nối lại chỉ cập nhật trạng thái, không gửi lại chuyển động.
+
+1. Khắc phục mạng/UART/encoder/CAN/PWM, nhả E-stop và cấp quyền mới tại Slave. Chờ Slave đã khóa và có góc lệnh mới. Hộp phục hồi nằm trên màn hình chính, hiện nguyên nhân và điều kiện còn thiếu.
+2. Kiểm tra robot/vật đang cầm/vùng chuyển động rồi đánh dấu ô xác nhận. Góc Slave là góc lệnh PWM, **không phải phép đo tư thế vật lý**; app không tự phát hiện servo bị dịch chuyển hoặc mất nguồn công suất.
+3. Chọn **Chạy tiếp từ vị trí hiện tại**: không HOME. Playback giữ con trỏ của TRACK đã được controller/Slave xác nhận, không cộng thời gian chờ vào chương trình; controller khởi động từ góc đang giữ, tới mốc đó bằng chuyển động MOVE rồi mới tiếp tục đồng hồ TRACK. Có thể có đoạn nối ngắn tới mốc được xác nhận. Ánh xạ giữ tư thế Slave, lấy mẫu Master khỏe đầu tiên làm mốc tương đối mới; dịch chuyển Master tiếp theo tạo dịch chuyển tương ứng ở Slave, vẫn chặn biên khớp. Sau một START mới, ánh xạ gốc được dùng lại.
+4. Hoặc chọn **Dừng chương trình + về HOME**: bỏ phần còn lại, gửi lệnh HOME riêng, giữ HOME 3 giây rồi khóa. Không chạy lại chương trình/ánh xạ sau HOME. HOME không cần encoder Master khỏe, nhưng vẫn cần mạng/UART, CAN/PWM, E-stop và quyền Slave hợp lệ.
+
+Nếu controller đã reboot hoặc Slave báo BOOT, app chặn Chạy tiếp; chỉ cho chọn HOME sau kiểm tra và cấp quyền. Tắt app làm mất mốc tạm; không có tự khôi phục sau mất nguồn. Nút STOP thông thường hủy mốc và giữ góc như trước, không tự HOME. Với firmware cũ, hai lựa chọn giữ bị khóa và hiện yêu cầu cập nhật; không thay RESUME bằng START cũ vì START cũ sẽ HOME.
+
+Internet cần EXE mới trên cả hai laptop và `firmware/gateway_nano`; Local cần `firmware/master_esp32` mới. Giao thức CAN/Uno không đổi. Trước khi dùng trên robot thật, thử ngắt mạng và lỗi encoder với động tác nhỏ gần HOME; các kiểm thử trong repo chỉ kiểm chứng phần mềm và góc lệnh.
+
 ## STOP, lỗi và log
 
 - PC gửi heartbeat 100 ms; watchdog điều khiển vẫn 500 ms. TRACK không thay thế heartbeat. STOP/mất phiên/mất kết nối hủy phiên; kết nối lại không tự phát lại lệnh hoặc chương trình. STOP trong lúc file còn đang tải cũng hủy yêu cầu phát đó.
